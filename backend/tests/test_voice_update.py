@@ -169,7 +169,6 @@ def test_voice_update_above_threshold_is_eating_update(jev_probability: dict) ->
     assert body["is_eating_update"] is True
     assert body["id"] and body["created_at"]
     assert body["eating_status"] == "accepted"
-    assert "missing_details" not in body
     assert "food_items" not in body
 
 
@@ -178,28 +177,57 @@ def stored_count() -> int:
         return db.scalar(select(func.count()).select_from(VoiceUpdate))
 
 
+def test_unrecognized_word_is_dropped_and_the_rest_logged(
+    jev_probability: dict, claude_items: list
+) -> None:
+    claude_items[:] = [dal(), dal("hcikuje", food_recognized=False)]
+    body = post_eating()
+
+    assert body["eating_status"] == "accepted"
+    assert [r.food_name_as_said for r in tracker_rows()] == ["dal"]
+
+
 @pytest.mark.parametrize(
-    ("items", "missing", "unclear"),
-    [
-        ([dal("hcikuje", food_recognized=False)], ["what"], ["hcikuje"]),
-        ([dal(), dal("hcikuje", food_recognized=False)], ["what"], ["hcikuje"]),
-        ([dal(time_understood=False)], ["when"], ["dal"]),
-        ([dal(quantity_understood=False)], ["how_much"], ["dal"]),
-        (
-            [dal("roti", time_understood=False), dal(quantity_understood=False)],
-            ["when", "how_much"],
-            ["roti", "dal"],
-        ),
-    ],
+    "items",
+    [[], [dal("hcikuje", food_recognized=False)]],
+    ids=["no food named", "only unrecognized words"],
 )
-def test_voice_update_unclear_item_is_422_and_stores_nothing(
-    jev_probability: dict, claude_items: list, items: list, missing: list, unclear: list
+def test_eating_update_with_no_recognized_food_logs_nothing(
+    jev_probability: dict, claude_items: list, estimator_calls: list, items: list
 ) -> None:
     claude_items[:] = items
     res = client.post("/v1/voice-update", json=PAYLOAD, headers=auth_header())
-    assert res.status_code == 422
-    assert res.json() == {"detail": "needs_detail", "missing": missing, "items": unclear}
-    assert stored_count() == 0
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["is_eating_update"] is True
+    assert body["eating_status"] is None
+    assert stored_count() == 1
+    assert logging_status(body["id"]) is None
+    assert estimator_calls == []
+    assert tracker_rows() == []
+    assert is_forgotten(body["id"])
+
+
+def test_unclear_time_is_the_time_of_recording(jev_probability: dict, claude_items: list) -> None:
+    # "kabhi lunch me dal khayi" said at 20:00: the time can't be read, so it's taken as now.
+    claude_items[:] = [dal(time_understood=False)]
+    post_eating()
+
+    [row] = tracker_rows()
+    assert row.time_eaten.isoformat() == "20:00:00"
+    assert row.meal_type == "dinner"
+
+
+def test_unclear_quantity_is_one_default_serving(jev_probability: dict, claude_items: list) -> None:
+    claude_items[:] = [
+        dal(quantity_understood=False).model_copy(update={"quantity_is_default": False})
+    ]
+    post_eating()
+
+    [row] = tracker_rows()
+    assert row.quantity_is_default is True
+    assert (row.everyday_quantity, row.everyday_unit) == (1, "katori")
 
 
 def test_voice_update_defaults_are_accepted(jev_probability: dict, claude_items: list) -> None:
@@ -209,14 +237,6 @@ def test_voice_update_defaults_are_accepted(jev_probability: dict, claude_items:
     assert res.status_code == 200
     assert res.json()["eating_status"] == "accepted"
     assert stored_count() == 1
-
-
-def test_extract_node_keeps_no_items_when_one_is_unclear(claude_items: list) -> None:
-    claude_items[:] = [dal("roti"), dal("hcikuje", food_recognized=False)]
-    state = {"user_id": uuid.uuid4(), "transcript": "x", "client_timestamp": datetime.now(UTC)}
-    update = asyncio.run(extract_food_items(state))
-    assert update["eating_status"] == "needs_detail"
-    assert "food_items" not in update
 
 
 def test_extract_node_resolves_meal_time(claude_items: list) -> None:
@@ -234,16 +254,6 @@ def test_extract_node_resolves_meal_time(claude_items: list) -> None:
     assert item.name == "dal"
     assert item.consumed_at == datetime.fromisoformat("2026-10-20T13:30:00+05:30")
     assert item.meal == Meal.lunch
-
-
-def test_voice_update_no_specific_food_needs_detail(
-    jev_probability: dict, claude_items: list
-) -> None:
-    claude_items.clear()
-    res = client.post("/v1/voice-update", json=PAYLOAD, headers=auth_header())
-    assert res.status_code == 422
-    assert res.json() == {"detail": "needs_detail", "missing": ["what"], "items": []}
-    assert stored_count() == 0
 
 
 def test_voice_update_not_eating_skips_claude(

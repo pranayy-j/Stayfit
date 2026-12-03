@@ -39,6 +39,8 @@ Requests flow `controllers → services → repositories`; each layer only calls
 | `POST /auth/logout` | Revoke the session |
 | `GET /auth/me` | The signed-in user |
 | `POST /v1/voice-update` | Classify a transcript and, for an eating update, log its foods |
+| `GET /v1/days/{YYYY-MM-DD}` | The foods logged on that day, one entry per food, earliest first |
+| `GET /v1/days?month=YYYY-MM` | The days of that month with at least one food logged |
 
 ## Auth
 
@@ -61,9 +63,9 @@ which also guards against cross-site request forgery. Web origins must be listed
 
 1. **Classify** (JEV via `langchain-typesafe`): is this about eating? If not, the update is stored
    and that's it.
-2. **Extract** (Claude): each food's name, quantity and time. If any item's what / when / how much
-   is unclear, the API returns `422` with `detail: "needs_detail"` and the missing parts, and
-   stores nothing.
+2. **Extract** (Claude): each food's name, quantity and time. Every eating update is accepted:
+   an unclear time is taken as the time of recording, an unclear quantity as one serving, and a
+   word that isn't a food is dropped. If no food is left, the update is stored with nothing to log.
 3. **Save and respond.** The voice update is committed with `food_logging_status = pending`, and
    the API responds `200` with `eating_status: "accepted"`.
 4. **Log in the background.** The paused run resumes: look the foods up in `calorie_chart`, match

@@ -1,10 +1,9 @@
 """LangGraph pipeline for a voice update.
 
-    START → classify_transcript ─┬─ eating ──→ extract_food_items ─┬─ accepted ─────┐
-                                 │                                 └─ needs_detail ─┼→ END
-                                 └─ not eating ─────────────────────────────────────┴→ save
+    START → classify_transcript ─┬─ eating ──→ extract_food_items ─┐
+                                 └─ not eating ─────────────────────┴→ save
 
-    save (save_voice_update) ─┬─ not eating → END
+    save (save_voice_update) ─┬─ not eating, or no food recognized → END
                               └─ accepted → ⏸ pause: the service commits and responds 200
                                             ↓ resumed by a background task
                                  lookup_foods ─┬─ all known ──────────────────────┐
@@ -16,9 +15,10 @@
                                                      estimate_nutrition ←─┘       │
                                                      → embed_new_foods ───────────┴→ save_food_logs
 
-An eating update is all or nothing: it is "accepted" only when Claude understood what, when and
-how much for every item. Otherwise it is "needs_detail", no food item is kept and nothing is
-saved.
+An eating update is always accepted; nothing goes back to the user for more detail. Unclear
+parts get defaults: an unclear time is taken as the time of recording, an unclear quantity as one
+serving. A word Claude doesn't recognize as a food is dropped. If no food is left, the update is
+stored with nothing to log.
 
 A name not in the calorie chart may still be a food that is: "kela" when banana is there.
 find_similar_foods embeds the name with Voyage and takes the nearest chart foods; match_foods asks
@@ -57,13 +57,11 @@ from app.services import (
     food_matcher,
     nutrition_estimator,
 )
-from app.services.food_extractor import ExtractedFoodItem
-from app.services.meal_time import Meal, meal_at, resolve_consumed_at
+from app.services.meal_time import Meal, TimeReference, meal_at, resolve_consumed_at
 from app.services.nutrition import consumed_nutrition
 from app.services.nutrition_estimator import FoodNutrition
 
-EatingStatus = Literal["accepted", "needs_detail"]
-MissingDetail = Literal["what", "when", "how_much"]
+EatingStatus = Literal["accepted"]
 
 # The node the run pauses before; the background task resumes from here.
 RESUME_NODE = "lookup_foods"
@@ -110,8 +108,6 @@ class VoiceUpdateState(TypedDict):
     is_eating_update: NotRequired[bool]
     eating_status: NotRequired[EatingStatus | None]
     food_items: NotRequired[list[FoodItem]]
-    missing_details: NotRequired[list[MissingDetail]]
-    unclear_items: NotRequired[list[str]]
     voice_update_created_at: NotRequired[datetime]
     # Foods not in calorie_chart: {canonical name: everyday unit said}
     unknown_foods: NotRequired[dict[str, str]]
@@ -136,8 +132,6 @@ async def classify_transcript(state: VoiceUpdateState) -> dict:
         "is_eating_update": is_eating,
         "eating_status": None,
         "food_items": [],
-        "missing_details": [],
-        "unclear_items": [],
     }
 
 
@@ -147,19 +141,12 @@ def route_after_classify(state: VoiceUpdateState) -> str:
 
 async def extract_food_items(state: VoiceUpdateState) -> dict:
     extracted = await food_extractor.extract_food_items(state["transcript"])
-    missing = _missing_details(extracted)
-    if missing:
-        # All or nothing: one unclear item means no item is kept.
-        return {
-            "eating_status": "needs_detail",
-            "missing_details": missing,
-            "unclear_items": [item.name for item in extracted if _is_unclear(item)],
-        }
-
     recorded_at = state["client_timestamp"]
     items = []
-    for item in extracted:
-        consumed_at = resolve_consumed_at(item.time, recorded_at)
+    # A word that isn't a food can't be given a default, so it's dropped.
+    for item in (i for i in extracted if i.food_recognized):
+        time_said = item.time if item.time_understood else TimeReference(kind="now")
+        consumed_at = resolve_consumed_at(time_said, recorded_at)
         is_litres = item.metric_unit == "l"
         items.append(
             FoodItem(
@@ -169,33 +156,14 @@ async def extract_food_items(state: VoiceUpdateState) -> dict:
                 everyday_unit=item.everyday_unit,
                 metric_quantity=item.metric_quantity * 1000 if is_litres else item.metric_quantity,
                 metric_unit="ml" if is_litres else "g",
-                quantity_is_default=item.quantity_is_default,
+                # Claude's amount for an unclear quantity is its guess at one serving.
+                quantity_is_default=item.quantity_is_default or not item.quantity_understood,
                 consumed_at=consumed_at,
-                meal=item.time.meal or meal_at(consumed_at.time()),
+                meal=time_said.meal or meal_at(consumed_at.time()),
             )
         )
-    return {"eating_status": "accepted", "food_items": items}
-
-
-def _is_unclear(item: ExtractedFoodItem) -> bool:
-    return not (item.food_recognized and item.time_understood and item.quantity_understood)
-
-
-def _missing_details(extracted: list[ExtractedFoodItem]) -> list[MissingDetail]:
-    """Which of what / when / how much Claude could not understand for any item."""
-    missing: list[MissingDetail] = []
-    if not extracted or not all(item.food_recognized for item in extracted):
-        missing.append("what")
-    if not all(item.time_understood for item in extracted):
-        missing.append("when")
-    if not all(item.quantity_understood for item in extracted):
-        missing.append("how_much")
-    return missing
-
-
-def route_after_extract(state: VoiceUpdateState) -> str:
-    # needs_detail saves nothing for now; the client asks the user and sends a new update.
-    return END if state.get("eating_status") == "needs_detail" else "save_voice_update"
+    # With nothing recognized there is nothing to log; the update is still stored.
+    return {"eating_status": "accepted" if items else None, "food_items": items}
 
 
 async def save_voice_update(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateContext]) -> dict:
@@ -360,9 +328,7 @@ def build_voice_update_graph():
     graph.add_conditional_edges(
         "classify_transcript", route_after_classify, ["extract_food_items", "save_voice_update"]
     )
-    graph.add_conditional_edges(
-        "extract_food_items", route_after_extract, ["save_voice_update", END]
-    )
+    graph.add_edge("extract_food_items", "save_voice_update")
     graph.add_conditional_edges("save_voice_update", route_after_save, [RESUME_NODE, END])
     graph.add_conditional_edges(
         "lookup_foods", route_after_lookup, ["find_similar_foods", "save_food_logs"]

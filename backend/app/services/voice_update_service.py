@@ -10,23 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import AsyncSessionLocal
 from app.models import User
 from app.repositories.voice_update_repository import VoiceUpdateRepository
-from app.workflows.voice_update_graph import (
-    RESUME_NODE,
-    MissingDetail,
-    VoiceUpdateContext,
-    voice_update_graph,
-)
+from app.workflows.voice_update_graph import RESUME_NODE, VoiceUpdateContext, voice_update_graph
 
 logger = logging.getLogger(__name__)
-
-
-class NeedsDetailError(Exception):
-    """An eating update Claude could not fully understand; nothing was stored."""
-
-    def __init__(self, missing: list[MissingDetail], items: list[str]) -> None:
-        super().__init__(f"needs detail: {', '.join(missing)}")
-        self.missing = missing
-        self.items = items
 
 
 @dataclass(frozen=True)
@@ -56,8 +42,7 @@ class VoiceUpdateService:
         """Run the voice-update pipeline up to the pause and commit.
 
         An accepted eating update is left paused for log_food_items to finish. Raises
-        ClassificationError (JEV), ExtractionError (Claude) or NeedsDetailError; nothing is
-        stored then.
+        ClassificationError (JEV) or ExtractionError (Claude); nothing is stored then.
         """
         voice_update_id = uuid.uuid4()
         paused = False
@@ -73,9 +58,6 @@ class VoiceUpdateService:
                 _thread(voice_update_id),
                 context=VoiceUpdateContext(db=self.db),
             )
-            if state["eating_status"] == "needs_detail":
-                # The graph stopped before staging anything, so there is nothing to roll back.
-                raise NeedsDetailError(state["missing_details"], state["unclear_items"])
             await self.db.commit()
             paused = state["eating_status"] == "accepted"
         finally:

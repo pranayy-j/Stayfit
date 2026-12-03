@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.controllers import auth, health, voice_update
+from app.controllers import auth, food_log, health, voice_update
 from app.db import async_engine
 from app.services import (
     eating_classifier,
@@ -41,3 +41,4 @@ app.add_middleware(
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(voice_update.router)
+app.include_router(food_log.router)
