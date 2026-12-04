@@ -39,6 +39,8 @@ Requests flow `controllers → services → repositories`; each layer only calls
 | `POST /auth/logout` | Revoke the session |
 | `GET /auth/me` | The signed-in user |
 | `POST /v1/voice-update` | Classify a transcript and, for an eating update, log its foods |
+| `GET /v1/days/{YYYY-MM-DD}` | The foods logged on that day, one entry per food, earliest first |
+| `GET /v1/days?month=YYYY-MM` | The days of that month with at least one food logged |
 
 ## Auth
 
@@ -61,14 +63,15 @@ which also guards against cross-site request forgery. Web origins must be listed
 
 1. **Classify** (JEV via `langchain-typesafe`): is this about eating? If not, the update is stored
    and that's it.
-2. **Extract** (Claude): each food's name, quantity and time. If any item's what / when / how much
-   is unclear, the API returns `422` with `detail: "needs_detail"` and the missing parts, and
-   stores nothing.
+2. **Extract** (Claude): each food's name, quantity and time. Every eating update is accepted:
+   an unclear time is taken as the time of recording, an unclear quantity as one serving, and a
+   word that isn't a food is dropped. If no food is left, the update is stored with nothing to log.
 3. **Save and respond.** The voice update is committed with `food_logging_status = pending`, and
    the API responds `200` with `eating_status: "accepted"`.
-4. **Log in the background.** The paused run resumes: look the foods up in `calorie_chart`, match
-   new names to chart foods by meaning (below), have Claude estimate nutrition for the rest, then
-   write one `eating_tracker` row per food. `food_logging_status` ends as `done` or `failed`.
+4. **Log in the background.** The paused run resumes: look the foods up in `calorie_chart` by
+   exact name, have Claude estimate nutrition for any that aren't there (they're added to the
+   chart), then write one `eating_tracker` row per food. `food_logging_status` ends as `done` or
+   `failed`.
 
 The paused run is held in memory, so a restart between steps 3 and 4 leaves that update `pending`.
 
@@ -77,21 +80,6 @@ The paused run is held in memory, so a restart between steps 3 and 4 leaves that
 ```bash
 uv run alembic revision --autogenerate -m "describe change"   # after editing app/models
 uv run alembic upgrade head
-```
-
-## Finding foods already in the calorie chart
-
-A food name not in `calorie_chart` (say "kela") may be a food that is (banana). Chart foods are
-embedded with Voyage AI (`VOYAGE_API_KEY`) into the pgvector column `calorie_chart.embedding`;
-a new name's nearest foods go to Claude, which says whether one is the same food. A match is
-saved in `food_aliases`, so the next "kela" is an exact lookup. See
-`app/workflows/voice_update_graph.py`.
-
-Foods added before this have no embedding and are found by exact name only. Embed them once,
-after migrating:
-
-```bash
-uv run python -m scripts.backfill_food_embeddings
 ```
 
 ## Test & lint

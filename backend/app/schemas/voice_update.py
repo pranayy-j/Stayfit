@@ -36,26 +36,9 @@ class VoiceUpdateResponse(BaseModel):
     eating_status: Literal["accepted"] | None = Field(
         default=None,
         description=(
-            "accepted: every food item was understood; calories and macros are logged in the "
-            "background after this response. null: not an eating update. An eating update "
-            "that needs more detail is a 422 NeedsDetailResponse instead."
+            "accepted: at least one food was recognized; calories and macros are logged in the "
+            "background after this response, with defaults for any unclear time (the time of "
+            "recording) or quantity (one serving). null: not an eating update, or no food in it "
+            "was recognized."
         ),
-    )
-
-
-class NeedsDetailResponse(BaseModel):
-    """422 body when an eating update can't be fully understood. Nothing is stored."""
-
-    detail: Literal["needs_detail"] = "needs_detail"
-    missing: list[Literal["what", "when", "how_much"]] = Field(
-        description=(
-            "What to ask the user about. what: no food named, or a word that isn't a food. "
-            "when: a time that couldn't be understood. how_much: a quantity that couldn't be "
-            "understood."
-        ),
-        examples=[["what"]],
-    )
-    items: list[str] = Field(
-        description="The items, as said, that caused it. Empty when no food was named.",
-        examples=[["hcikuje"]],
     )

@@ -14,10 +14,9 @@ quantities and meal time, and logs calories and macros for you.
      returns `422 needs_detail` saying what's missing (what / when / how much) and stores nothing.
   3. Otherwise the API responds right away. Calories, protein, carbs, fats and fibre are then
      logged in the background.
-- **A calorie chart that grows by itself.** A food we haven't seen yet gets its nutrition per
-  100 g / 100 ml estimated by Claude and is added to the chart. A different name for a food we
-  already have ("kela" for banana) is matched by meaning (Voyage AI embeddings + pgvector, then
-  Claude confirms). The match is saved as an alias, so next time it's an exact lookup.
+- **A calorie chart that grows by itself.** Foods are looked up in the chart by name. A food we
+  haven't seen yet gets its nutrition per 100 g / 100 ml estimated by Claude and is added to the
+  chart, so next time it's an exact lookup.
 - **Recording and voice logging in the app.** Record what you ate in the app and it's sent to
   the API to be logged.
 - **Daily food log** in the app, with calorie and macro totals for the day.
@@ -32,7 +31,7 @@ quantities and meal time, and logs calories and macros for you.
 | Folder | Stack |
 | --- | --- |
 | [`frontend/`](frontend/README.md) | Expo / React Native (TypeScript) for iOS, Android and web |
-| [`backend/`](backend/README.md) | Python 3.12, FastAPI, SQLAlchemy 2, Alembic, LangGraph, uv. Postgres (pgvector) on Neon |
+| [`backend/`](backend/README.md) | Python 3.12, FastAPI, SQLAlchemy 2, Alembic, LangGraph, uv. Postgres on Neon |
 
 The two are independent projects with their own dependencies. The app calls the API over HTTP at
 `EXPO_PUBLIC_API_URL`. Both run locally for now. Neither is deployed yet.
@@ -47,8 +46,8 @@ App ──transcript───────▶ POST /v1/voice-update
 ## Quick start
 
 You need [uv](https://docs.astral.sh/uv/), Node 22, the [Neon CLI](https://neon.com/docs), and
-Docker (only for running backend tests). The backend needs API keys for TypeSafe AI, Anthropic and
-Voyage AI, plus Google OAuth client IDs. See [`backend/.env.example`](backend/.env.example) and
+Docker (only for running backend tests). The backend needs API keys for TypeSafe AI and Anthropic,
+plus Google OAuth client IDs. See [`backend/.env.example`](backend/.env.example) and
 [`frontend/.env.example`](frontend/.env.example).
 
 ```bash
