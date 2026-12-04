@@ -34,10 +34,22 @@ refresh tokens in SecureStore and refresh them automatically on a `401`
 When running on a device or Android emulator, `localhost` is not your machine — use your LAN IP
 (or `http://10.0.2.2:8000` on the Android emulator).
 
+## Layout
+
+- `src/app/`: Expo Router routes only. `_layout.tsx` loads fonts and shows Sign in or the tabs
+  depending on the session (`Stack.Protected`); `(tabs)/` holds Home (`index`) and Analysis.
+- `src/screens/`: one component per screen; `src/components/`: shared UI (header, tab bar, logo).
+- `src/theme.ts`: colours, borders, radii, hard shadows and fonts from
+  `design/stayfit-screens-handoff/DESIGN.md`.
+
+Adding a package with native code (SVG, Reanimated, fonts, …) needs a fresh dev build:
+`npx expo run:ios` or `npx expo run:android`.
+
 ## Checks
 
 ```bash
 npm run typecheck
+npm run lint
 npx expo-doctor
 ```
 

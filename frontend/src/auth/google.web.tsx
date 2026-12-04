@@ -1,5 +1,7 @@
-import { useEffect, useRef } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { useEffect, useEffectEvent, useRef } from 'react';
+import { StyleSheet, View } from 'react-native';
+
+import { Spinner } from '../components/Spinner';
 
 import { GOOGLE_WEB_CLIENT_ID } from '../config';
 import type { GoogleSignInButtonProps } from './googleTypes';
@@ -47,13 +49,14 @@ function loadGis(): Promise<Gis> {
 
 export function GoogleSignInButton({ busy, onIdToken, onError }: GoogleSignInButtonProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  // GIS keeps the callback from initialize(); route it through a ref so it sees fresh props.
-  const onIdTokenRef = useRef(onIdToken);
-  onIdTokenRef.current = onIdToken;
+  // GIS keeps the callback from initialize(); effect events always see the latest props.
+  const handleIdToken = useEffectEvent((idToken: string) => onIdToken(idToken));
+  const reportError = useEffectEvent((message: string) => onError(message));
 
   useEffect(() => {
-    if (!GOOGLE_WEB_CLIENT_ID) {
-      onError('EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID is not set');
+    const clientId = GOOGLE_WEB_CLIENT_ID;
+    if (!clientId) {
+      reportError('EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID is not set');
       return;
     }
     let cancelled = false;
@@ -62,18 +65,19 @@ export function GoogleSignInButton({ busy, onIdToken, onError }: GoogleSignInBut
         const container = containerRef.current;
         if (cancelled || !container) return;
         gis.accounts.id.initialize({
-          client_id: GOOGLE_WEB_CLIENT_ID,
-          callback: ({ credential }) => onIdTokenRef.current(credential),
+          client_id: clientId,
+          callback: ({ credential }) => handleIdToken(credential),
         });
         gis.accounts.id.renderButton(container, {
-          theme: 'filled_blue',
+          // Google draws this button itself; the white outline style suits the sign-in card.
+          theme: 'outline',
           size: 'large',
           text: 'continue_with',
           shape: 'rectangular',
-          width: 320,
+          width: 300,
         });
       })
-      .catch((e: Error) => onError(e.message));
+      .catch((e: Error) => reportError(e.message));
     return () => {
       cancelled = true;
     };
@@ -82,7 +86,7 @@ export function GoogleSignInButton({ busy, onIdToken, onError }: GoogleSignInBut
   return (
     <View style={styles.wrapper}>
       <div ref={containerRef} style={busy ? { display: 'none' } : undefined} />
-      {busy && <ActivityIndicator />}
+      {busy && <Spinner size={18} />}
     </View>
   );
 }
@@ -94,7 +98,7 @@ export async function signOutOfGoogle(): Promise<void> {
 
 const styles = StyleSheet.create({
   wrapper: {
-    minHeight: 44,
+    minHeight: 58,
     alignItems: 'center',
     justifyContent: 'center',
   },

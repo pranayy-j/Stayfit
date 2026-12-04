@@ -4,6 +4,8 @@ import { tokenStore } from '../auth/tokenStore';
 import { API_URL } from '../config';
 
 const IS_WEB = Platform.OS === 'web';
+/** No request may leave a spinner running forever. */
+const REQUEST_TIMEOUT_MS = 30_000;
 
 export class ApiError extends Error {
   constructor(
@@ -22,12 +24,15 @@ function send(method: string, path: string, body?: unknown, accessToken?: string
   if (IS_WEB) headers['X-Client'] = 'web';
   else if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   return fetch(`${API_URL}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: IS_WEB ? 'include' : undefined,
-  });
+    signal: controller.signal,
+  }).finally(() => clearTimeout(timer));
 }
 
 let refreshing: Promise<boolean> | undefined;
@@ -117,3 +122,52 @@ export const logout = (refreshToken?: string) =>
   request<{ status: 'signed_out' }>('POST', '/auth/logout', {
     body: refreshToken ? { refresh_token: refreshToken } : undefined,
   });
+
+/** Longest transcript the API accepts (backend MAX_TRANSCRIPT_CHARS). */
+export const MAX_TRANSCRIPT_CHARS = 1_500;
+
+export type VoiceUpdateResponse = {
+  id: string;
+  status: 'received';
+  created_at: string;
+  is_eating_update: boolean;
+  eating_status: 'accepted' | null;
+};
+
+/** Sends a check-in. `timestamp` is when the user spoke, ISO-8601 with their UTC offset. */
+export const postVoiceUpdate = (transcript: string, timestamp: string) =>
+  request<VoiceUpdateResponse>('POST', '/v1/voice-update', {
+    auth: true,
+    body: { 'voice-transcript': transcript, timestamp },
+  });
+
+/** One food item eaten (one card on Analysis). */
+export type FoodLogEntry = {
+  id: string;
+  /** As the user said it. */
+  food: string;
+  everyday_quantity: number;
+  everyday_unit: string;
+  /** Local time where it was eaten, with that place's UTC offset. */
+  eaten_at: string;
+  meal_type: string;
+  calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fats_g: number;
+  fibre_g: number;
+};
+
+export type DayLog = { date: string; foods: FoodLogEntry[] };
+
+/** Foods eaten on `date` (YYYY-MM-DD), earliest first. */
+export const getDay = (date: string) =>
+  request<DayLog>('GET', `/v1/days/${date}`, { auth: true });
+
+/** Days of `month` (YYYY-MM) with at least one food logged. */
+export const getLoggedDates = (month: string) =>
+  request<{ month: string; logged_dates: string[] }>(
+    'GET',
+    `/v1/days?month=${encodeURIComponent(month)}`,
+    { auth: true },
+  );
