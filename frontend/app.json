@@ -25,8 +25,28 @@
     },
     "scheme": "stayfit",
     "plugins": [
+      "expo-router",
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#5ADB1F",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160
+        }
+      ],
       "expo-secure-store",
-      "expo-localization"
-    ]
+      "expo-localization",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Stayfit uses the microphone to hear what you ate while you hold the mic.",
+          "speechRecognitionPermission": "Stayfit turns what you say into text so you can check it before sending."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
   }
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   GoogleSignin,
   isErrorWithCode,
@@ -7,7 +7,10 @@ import {
   statusCodes,
 } from '@react-native-google-signin/google-signin';
 
+import { GoogleMark } from '../components/GoogleMark';
+import { Spinner } from '../components/Spinner';
 import { GOOGLE_IOS_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from '../config';
+import { border, colors, fonts, radius, shadow } from '../theme';
 import type { GoogleSignInButtonProps } from './googleTypes';
 
 // Native (iOS/Android) sign-in. The web build uses google.web.tsx instead.
@@ -25,7 +28,7 @@ export function GoogleSignInButton({ busy, onIdToken, onError }: GoogleSignInBut
     try {
       await GoogleSignin.hasPlayServices();
       const response = await GoogleSignin.signIn();
-      if (!isSuccessResponse(response)) return; // cancelled
+      if (!isSuccessResponse(response)) return; // cancelled: stay, no error
 
       const { idToken } = response.data;
       if (!idToken) throw new Error('Google did not return an ID token');
@@ -39,12 +42,16 @@ export function GoogleSignInButton({ busy, onIdToken, onError }: GoogleSignInBut
   };
 
   return (
-    <Pressable style={styles.button} onPress={handlePress} disabled={loading}>
-      {loading ? (
-        <ActivityIndicator color="#fff" />
-      ) : (
-        <Text style={styles.buttonText}>Continue with Google</Text>
-      )}
+    <Pressable
+      onPress={handlePress}
+      disabled={loading}
+      accessibilityRole="button"
+      accessibilityLabel="Continue with Google"
+      accessibilityState={{ disabled: loading, busy: loading }}
+      style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+    >
+      <View style={styles.mark}>{loading ? <Spinner size={18} /> : <GoogleMark />}</View>
+      <Text style={styles.label}>Continue with Google</Text>
     </Pressable>
   );
 }
@@ -55,16 +62,18 @@ export async function signOutOfGoogle(): Promise<void> {
 
 const styles = StyleSheet.create({
   button: {
-    backgroundColor: '#1a73e8',
-    paddingVertical: 14,
-    borderRadius: 8,
-    width: '100%',
-    maxWidth: 320,
+    height: 58,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    backgroundColor: colors.white,
+    borderWidth: border.base,
+    borderColor: colors.ink,
+    borderRadius: radius.button,
+    boxShadow: shadow.sm,
   },
-  buttonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '600',
-  },
+  pressed: { boxShadow: shadow.pressed, transform: [{ translateX: 2 }, { translateY: 2 }] },
+  mark: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+  label: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.ink },
 });
