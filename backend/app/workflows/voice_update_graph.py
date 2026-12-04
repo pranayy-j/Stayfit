@@ -6,25 +6,17 @@
     save (save_voice_update) ─┬─ not eating, or no food recognized → END
                               └─ accepted → ⏸ pause: the service commits and responds 200
                                             ↓ resumed by a background task
-                                 lookup_foods ─┬─ all known ──────────────────────┐
-                                               └─ new names → find_similar_foods  │
-                                                  ├─ similar → match_foods        │
-                                                  │    ├─ all matched ────────────┤
-                                                  │    └─ some unmatched ─┐       │
-                                                  └─ none similar ────────┤       │
-                                                     estimate_nutrition ←─┘       │
-                                                     → embed_new_foods ───────────┴→ save_food_logs
+                                 lookup_foods ─┬─ all in calorie_chart ─────────┐
+                                               └─ new names → estimate_nutrition ┴→ save_food_logs
 
 An eating update is always accepted; nothing goes back to the user for more detail. Unclear
 parts get defaults: an unclear time is taken as the time of recording, an unclear quantity as one
 serving. A word Claude doesn't recognize as a food is dropped. If no food is left, the update is
 stored with nothing to log.
 
-A name not in the calorie chart may still be a food that is: "kela" when banana is there.
-find_similar_foods embeds the name with Voyage and takes the nearest chart foods; match_foods asks
-Claude whether one of them is the same food. A match is saved as an alias (kela → banana), so the
-next "kela" is found by lookup_foods with no embedding or Claude call. Only foods with no match
-are estimated, and each new chart food is stored with its embedding.
+lookup_foods finds each food in the calorie chart by its exact name. Claude estimates the
+nutrition of any food that isn't there, and save_food_logs adds it to the chart, so the next time
+that name is said it is found by lookup_foods with no Claude call.
 
 The run pauses before lookup_foods so the response doesn't wait on the nutrition lookup and the
 Claude estimate. The paused state lives in an in-memory checkpointer, keyed by the voice update
@@ -48,15 +40,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import EatingTrackerEntry, VoiceUpdate
 from app.repositories.calorie_chart_repository import CalorieChartRepository
 from app.repositories.eating_tracker_repository import EatingTrackerRepository
-from app.repositories.food_alias_repository import FoodAliasRepository
 from app.repositories.voice_update_repository import VoiceUpdateRepository
-from app.services import (
-    eating_classifier,
-    food_embedder,
-    food_extractor,
-    food_matcher,
-    nutrition_estimator,
-)
+from app.services import eating_classifier, food_extractor, nutrition_estimator
 from app.services.meal_time import Meal, TimeReference, meal_at, resolve_consumed_at
 from app.services.nutrition import consumed_nutrition
 from app.services.nutrition_estimator import FoodNutrition
@@ -65,8 +50,6 @@ EatingStatus = Literal["accepted"]
 
 # The node the run pauses before; the background task resumes from here.
 RESUME_NODE = "lookup_foods"
-# How many of the nearest chart foods Claude is shown for each new name.
-SIMILAR_FOODS_LIMIT = 5
 
 
 @dataclass(frozen=True)
@@ -80,21 +63,6 @@ class FoodItem:
     quantity_is_default: bool
     consumed_at: datetime  # in the recording's own UTC offset
     meal: Meal
-
-
-@dataclass(frozen=True)
-class FoodCandidate:
-    """A chart food whose embedding is close to a new name's."""
-
-    id: uuid.UUID
-    food_item: str
-    search_text: str
-
-
-@dataclass(frozen=True)
-class FoodEmbedding:
-    search_text: str
-    embedding: list[float]
 
 
 class VoiceUpdateState(TypedDict):
@@ -111,12 +79,7 @@ class VoiceUpdateState(TypedDict):
     voice_update_created_at: NotRequired[datetime]
     # Foods not in calorie_chart: {canonical name: everyday unit said}
     unknown_foods: NotRequired[dict[str, str]]
-    # Nearest chart foods per unknown name; names with none are left out
-    candidates: NotRequired[dict[str, list[FoodCandidate]]]
-    # Unknown names Claude found to be a chart food: {name: chart food id}
-    matches: NotRequired[dict[str, uuid.UUID]]
     estimates: NotRequired[dict[str, FoodNutrition]]
-    new_food_embeddings: NotRequired[dict[str, FoodEmbedding]]
 
 
 @dataclass(frozen=True)
@@ -197,87 +160,21 @@ async def lookup_foods(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateCont
 
 
 def route_after_lookup(state: VoiceUpdateState) -> str:
-    return "find_similar_foods" if state["unknown_foods"] else "save_food_logs"
-
-
-async def find_similar_foods(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateContext]) -> dict:
-    names = list(state["unknown_foods"])
-    # Embed before touching the DB, so no connection is held while waiting on Voyage.
-    vectors = await food_embedder.embed_queries(names)
-    db = runtime.context.db
-    chart = CalorieChartRepository(db)
-    candidates = {}
-    for name, vector in zip(names, vectors, strict=True):
-        nearest = await chart.nearest(vector, SIMILAR_FOODS_LIMIT)
-        if nearest:
-            candidates[name] = [
-                FoodCandidate(
-                    id=f.id, food_item=f.food_item, search_text=f.search_text or f.food_item
-                )
-                for f in nearest
-            ]
-    await db.rollback()
-    return {"candidates": candidates}
-
-
-def route_after_find_similar(state: VoiceUpdateState) -> str:
-    return "match_foods" if state["candidates"] else "estimate_nutrition"
-
-
-async def match_foods(state: VoiceUpdateState) -> dict:
-    candidates = state["candidates"]
-    matched = await food_matcher.match_foods(
-        {name: {c.food_item: c.search_text for c in found} for name, found in candidates.items()}
-    )
-    ids = {name: {c.food_item: c.id for c in found} for name, found in candidates.items()}
-    return {"matches": {name: ids[name][food_item] for name, food_item in matched.items()}}
-
-
-def route_after_match(state: VoiceUpdateState) -> str:
-    unmatched = state["unknown_foods"].keys() - state["matches"].keys()
-    return "estimate_nutrition" if unmatched else "save_food_logs"
+    return "estimate_nutrition" if state["unknown_foods"] else "save_food_logs"
 
 
 async def estimate_nutrition(state: VoiceUpdateState) -> dict:
-    matches = state.get("matches", {})
-    unmatched = {name: unit for name, unit in state["unknown_foods"].items() if name not in matches}
-    return {"estimates": await nutrition_estimator.estimate_nutrition(unmatched)}
-
-
-async def embed_new_foods(state: VoiceUpdateState) -> dict:
-    texts = {
-        name: food_embedder.search_text(name, food.aliases)
-        for name, food in state["estimates"].items()
-    }
-    vectors = await food_embedder.embed_documents(list(texts.values()))
-    return {
-        "new_food_embeddings": {
-            name: FoodEmbedding(search_text=text, embedding=vector)
-            for (name, text), vector in zip(texts.items(), vectors, strict=True)
-        }
-    }
+    return {"estimates": await nutrition_estimator.estimate_nutrition(state["unknown_foods"])}
 
 
 async def save_food_logs(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateContext]) -> dict:
     # Stages rows only; the caller owns the transaction and commits.
     db = runtime.context.db
     chart = CalorieChartRepository(db)
-    embeddings = state.get("new_food_embeddings", {})
     await chart.add_missing(
         [
-            {
-                **food.model_dump(exclude={"metric_unit", "aliases"}),
-                "metric_unit_name": food.metric_unit,
-                "search_text": embeddings[name].search_text,
-                "embedding": embeddings[name].embedding,
-            }
-            for name, food in state.get("estimates", {}).items()
-        ]
-    )
-    await FoodAliasRepository(db).add_missing(
-        [
-            {"alias": name, "food_item_id": food_id}
-            for name, food_id in state.get("matches", {}).items()
+            {**food.model_dump(exclude={"metric_unit"}), "metric_unit_name": food.metric_unit}
+            for food in state.get("estimates", {}).values()
         ]
     )
     items = state["food_items"]
@@ -318,10 +215,7 @@ def build_voice_update_graph():
     graph.add_node(extract_food_items)
     graph.add_node(save_voice_update)
     graph.add_node(lookup_foods)
-    graph.add_node(find_similar_foods)
-    graph.add_node(match_foods)
     graph.add_node(estimate_nutrition)
-    graph.add_node(embed_new_foods)
     graph.add_node(save_food_logs)
     # All AI calls run before touching the DB, so no connection is held while waiting on them.
     graph.add_edge(START, "classify_transcript")
@@ -331,22 +225,14 @@ def build_voice_update_graph():
     graph.add_edge("extract_food_items", "save_voice_update")
     graph.add_conditional_edges("save_voice_update", route_after_save, [RESUME_NODE, END])
     graph.add_conditional_edges(
-        "lookup_foods", route_after_lookup, ["find_similar_foods", "save_food_logs"]
+        "lookup_foods", route_after_lookup, ["estimate_nutrition", "save_food_logs"]
     )
-    graph.add_conditional_edges(
-        "find_similar_foods", route_after_find_similar, ["match_foods", "estimate_nutrition"]
-    )
-    graph.add_conditional_edges(
-        "match_foods", route_after_match, ["estimate_nutrition", "save_food_logs"]
-    )
-    graph.add_edge("estimate_nutrition", "embed_new_foods")
-    graph.add_edge("embed_new_foods", "save_food_logs")
+    graph.add_edge("estimate_nutrition", "save_food_logs")
     graph.add_edge("save_food_logs", END)
     # Only our own state types may be loaded back from a checkpoint.
     serde = JsonPlusSerializer(
         allowed_msgpack_modules=[
-            (t.__module__, t.__name__)
-            for t in (FoodItem, Meal, FoodNutrition, FoodCandidate, FoodEmbedding)
+            (t.__module__, t.__name__) for t in (FoodItem, Meal, FoodNutrition)
         ]
     )
     return graph.compile(checkpointer=InMemorySaver(serde=serde), interrupt_before=[RESUME_NODE])
