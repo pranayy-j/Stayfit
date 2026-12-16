@@ -13,7 +13,7 @@ type Props = {
   onFocus: () => void;
 };
 
-/** "TRANSCRIPT" label and the text box; editable only once a transcript is ready. */
+/** "TRANSCRIPT" label and the text box; typeable except while recording or sending. */
 export function TranscriptBox({ value, editable, transcribing, onChangeText, onFocus }: Props) {
   return (
     <View style={styles.wrap}>
@@ -21,7 +21,7 @@ export function TranscriptBox({ value, editable, transcribing, onChangeText, onF
         <Text style={styles.label} nativeID="transcript-label">
           Transcript
         </Text>
-        {editable && (
+        {editable && value.length > 0 && (
           <View style={styles.hint}>
             <PencilIcon />
             <Text style={styles.hintText}>Tap to edit</Text>
@@ -36,7 +36,7 @@ export function TranscriptBox({ value, editable, transcribing, onChangeText, onF
           editable={editable}
           multiline
           maxLength={MAX_TRANSCRIPT_CHARS}
-          placeholder={transcribing ? undefined : 'Your words will appear here'}
+          placeholder={transcribing ? undefined : 'Type here, or hold the mic and talk'}
           placeholderTextColor={colors.placeholder}
           accessibilityLabelledBy="transcript-label"
           textAlignVertical="top"

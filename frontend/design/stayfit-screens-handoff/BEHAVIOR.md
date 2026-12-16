@@ -96,29 +96,31 @@ Ready ──Submit──► Sending ──ok──► Sent (≈2 s) ──► Id
 | Pressing in **Transcribing** or **Sending** | Ignored. The mic shows a pale/disabled look. |
 | Permission denied | Stay in Idle, show "Stayfit needs the microphone to hear you" with an **Open settings** text button that opens the phone's app settings. |
 
-Label under the mic by state: Idle "Hold to talk" · Recording black pill with timer · Transcribing "Got it! Transcribing…" · Ready "Hold to re-record" · Sent "Hold to talk".
+Label under the mic by state: Idle "Hold to talk" · Recording black pill with timer · Transcribing "Got it! Transcribing…" · Ready "Hold to add more" · Sent "Hold to talk".
 
 Accessibility: role button, label "Hold to record", announce "Recording" / "Transcribing" changes.
 
 ### 4.3 Transcript box (multi-line text input)
 | State | Behaviour |
 |---|---|
-| Idle / Recording | Empty, **not editable**, placeholder "Your words will appear here". |
+| Idle | **Editable** — the user can type instead of (or before) talking. Placeholder "Type here, or hold the mic and talk". |
+| Recording | Not editable; keeps any typed text. Pressing the mic closes the keyboard. |
 | Transcribing | Not editable. Centered spinner + "Turning your voice into text…" over the box. |
-| Ready | Shows the English transcript from the backend. **Editable** — the user can fix words. A small "✎ Tap to edit" hint sits right of the "TRANSCRIPT" label. Keyboard opens on tap; the screen scrolls so the box and Submit stay visible above the keyboard. |
+| Ready | The transcript is **added after** any text already in the box (a space between). **Editable** — the user can fix words. A small "✎ Tap to edit" hint sits right of the "TRANSCRIPT" label whenever the box has text. Keyboard opens on tap; the screen scrolls so the box and Submit stay visible above the keyboard. |
 | Sending / Sent | Not editable. |
 
 ### 4.4 Submit button
 | State | Looks | Tappable? |
 |---|---|---|
-| Idle, Recording | Grey, "Submit" | No |
+| Idle, text not empty (typed) | Yellow with black shadow, "Submit" | **Yes** |
+| Idle with an empty box, Recording | Grey, "Submit" | No |
 | Transcribing | Pale yellow, small spinner + "Generating transcript…" | No |
 | Ready, text not empty | Yellow with black shadow, "Submit" | **Yes** |
 | Ready, text cleared by user (only spaces) | Grey, "Submit" | No |
 | Sending | Yellow, spinner + "Sending…" | No |
 | Sent | Green, "✓ Sent to your coach" for ~2 s, then back to Idle with the box cleared | No |
 
-**On tap (Ready):** dismiss keyboard → **Sending** → `POST /entries` with the (possibly edited) transcript. Success → **Sent** → Idle. Error → back to **Ready** with the text kept and a short message under the button: "Couldn't send. Try again." Prevent double taps.
+**On tap (Idle or Ready, text not empty):** dismiss keyboard → **Sending** → `POST /entries` with the (possibly edited) transcript. Success → **Sent** → Idle. Error → back to **Ready** with the text kept and a short message under the button: "Couldn't send. Try again." Prevent double taps.
 
 ---
 

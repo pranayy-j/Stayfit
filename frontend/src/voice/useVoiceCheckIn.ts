@@ -3,7 +3,7 @@ import { AccessibilityInfo, AppState, Keyboard } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
 
-import { isNotEatingUpdate, postVoiceUpdate } from '../api/client';
+import { MAX_TRANSCRIPT_CHARS, isNotEatingUpdate, postVoiceUpdate } from '../api/client';
 import { toLocalIsoString } from '../utils/time';
 import { type CaptureFailure, useSpeechCapture } from './useSpeechCapture';
 
@@ -26,11 +26,19 @@ const FAILURE_NOTICE: Record<CaptureFailure, Notice> = {
   error: 'mic-error',
 };
 
+/** Phases in which the box can be typed in and submitted. */
+const isEditable = (phase: Phase) => phase === 'idle' || phase === 'ready';
+
+/** Puts what was just said after what is already in the box. */
+const appendSpoken = (typed: string, spoken: string) =>
+  [typed.trim(), spoken].filter(Boolean).join(' ').slice(0, MAX_TRANSCRIPT_CHARS);
+
 const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
 /**
- * The Home check-in flow (BEHAVIOR.md §4): hold to record, release to transcribe on the
- * device, edit, submit. The screen renders `phase` and calls the handlers.
+ * The Home check-in flow (BEHAVIOR.md §4): type and/or hold to record, release to transcribe
+ * on the device, edit, submit. What is said is added after any text already in the box. The
+ * screen renders `phase` and calls the handlers.
  */
 export function useVoiceCheckIn() {
   const [phase, setPhase] = useState<Phase>('idle');
@@ -42,7 +50,9 @@ export function useVoiceCheckIn() {
   // Handlers run from native events and timers, so they read the live values from refs.
   const phaseRef = useRef<Phase>('idle');
   const startedAtRef = useRef(0);
+  // When the speech now in the box was recorded (the first recording since it was last cleared).
   const recordedAtRef = useRef<Date | null>(null);
+  const recordingFromRef = useRef<Date | null>(null);
   const pressingRef = useRef(false);
   const startingRef = useRef(false);
   const maxTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -62,11 +72,12 @@ export function useVoiceCheckIn() {
 
   const speech = useSpeechCapture({
     onTranscript: (text) => {
-      setTranscript(text);
+      recordedAtRef.current ??= recordingFromRef.current;
+      setTranscript((typed) => appendSpoken(typed, text));
       go('ready');
     },
     onFailure: (reason) => {
-      setTranscript('');
+      // Whatever was typed before recording stays in the box.
       go('idle');
       showNotice(FAILURE_NOTICE[reason]);
     },
@@ -93,7 +104,7 @@ export function useVoiceCheckIn() {
   /** Finger down on the mic. */
   const pressIn = useCallback(async () => {
     const current = phaseRef.current;
-    if ((current !== 'idle' && current !== 'ready') || startingRef.current) return;
+    if (!isEditable(current) || startingRef.current) return;
     pressingRef.current = true;
     startingRef.current = true;
     showNotice(null);
@@ -108,10 +119,10 @@ export function useVoiceCheckIn() {
         return showNotice('too-short', TOO_SHORT_NOTICE_MS);
       }
       tap();
-      recordedAtRef.current = new Date();
+      Keyboard.dismiss();
+      recordingFromRef.current = new Date();
       startedAtRef.current = Date.now();
       setRecordingStartedAt(startedAtRef.current);
-      setTranscript('');
       go('recording');
       AccessibilityInfo.announceForAccessibility('Recording');
       maxTimer.current = setTimeout(release, MAX_RECORDING_MS);
@@ -134,17 +145,19 @@ export function useVoiceCheckIn() {
   }, [go, speech]);
 
   const edit = useCallback((text: string) => {
+    if (!text.trim()) recordedAtRef.current = null; // box cleared: start afresh
     setTranscript(text);
     setSendError(null);
   }, []);
 
   const submit = useCallback(async () => {
     const text = transcript.trim();
-    if (phaseRef.current !== 'ready' || !text) return;
+    if (!isEditable(phaseRef.current) || !text) return;
     Keyboard.dismiss();
     go('sending');
     setSendError(null);
     try {
+      // Typed only, nothing recorded: the time of sending is when the user told us.
       await postVoiceUpdate(text, toLocalIsoString(recordedAtRef.current ?? new Date()));
     } catch (e) {
       // Nothing was stored. Keep the words so the user can edit them or record again.
@@ -154,6 +167,7 @@ export function useVoiceCheckIn() {
     }
     go('sent');
     sentTimer.current = setTimeout(() => {
+      recordedAtRef.current = null;
       setTranscript('');
       go('idle');
     }, SENT_MS);
@@ -185,7 +199,8 @@ export function useVoiceCheckIn() {
     recordingStartedAt,
     notice,
     sendError,
-    canSubmit: phase === 'ready' && transcript.trim().length > 0,
+    editable: isEditable(phase),
+    canSubmit: isEditable(phase) && transcript.trim().length > 0,
     pressIn,
     release,
     edit,
