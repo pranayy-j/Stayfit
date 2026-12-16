@@ -8,6 +8,7 @@ import type { Phase, SendError } from '../../voice/useVoiceCheckIn';
 const ERROR_TEXT: Record<SendError, string> = {
   failed: "Couldn't send. Try again.",
   'not-eating': "This doesn't mention any food or drink. What did you have?",
+  limit: "You've used today's updates. More after midnight.",
 };
 
 type Props = { phase: Phase; enabled: boolean; error: SendError | null; onPress: () => void };

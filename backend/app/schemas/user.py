@@ -11,4 +11,5 @@ class UserOut(BaseModel):
     name: str
     email: str
     timezone: str
+    is_premium: bool
     created_at: datetime

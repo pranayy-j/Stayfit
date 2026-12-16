@@ -3,14 +3,19 @@ import { AccessibilityInfo, AppState, Keyboard } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
 
-import { MAX_TRANSCRIPT_CHARS, isNotEatingUpdate, postVoiceUpdate } from '../api/client';
+import {
+  MAX_TRANSCRIPT_CHARS,
+  isDailyLimitReached,
+  isNotEatingUpdate,
+  postVoiceUpdate,
+} from '../api/client';
 import { toLocalIsoString } from '../utils/time';
 import { type CaptureFailure, useSpeechCapture } from './useSpeechCapture';
 
 export type Phase = 'idle' | 'recording' | 'transcribing' | 'ready' | 'sending' | 'sent';
 
-/** Why Submit didn't go through: the send failed, or the API said it isn't an eating update. */
-export type SendError = 'failed' | 'not-eating';
+/** Why Submit didn't go through: the send failed, it isn't an eating update, or today is full. */
+export type SendError = 'failed' | 'not-eating' | 'limit';
 
 /** Short message under the mic. */
 export type Notice = 'too-short' | 'permission' | 'heard-nothing' | 'mic-error';
@@ -40,7 +45,7 @@ const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch((
  * on the device, edit, submit. What is said is added after any text already in the box. The
  * screen renders `phase` and calls the handlers.
  */
-export function useVoiceCheckIn() {
+export function useVoiceCheckIn({ onSubmitted }: { onSubmitted?: () => void } = {}) {
   const [phase, setPhase] = useState<Phase>('idle');
   const [transcript, setTranscript] = useState('');
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
@@ -64,6 +69,18 @@ export function useVoiceCheckIn() {
     setPhase(next);
   }, []);
 
+  // The box's text, for handlers that run from native events and timers.
+  const transcriptRef = useRef('');
+  useEffect(() => {
+    transcriptRef.current = transcript;
+  }, [transcript]);
+
+  /** Back to waiting: "ready" (Hold to add more) if the box has text, else "idle" (Hold to talk). */
+  const settle = useCallback(
+    (text = transcriptRef.current) => go(text.trim() ? 'ready' : 'idle'),
+    [go],
+  );
+
   const showNotice = useCallback((next: Notice | null, autoHideMs?: number) => {
     clearTimeout(noticeTimer.current);
     setNotice(next);
@@ -78,7 +95,7 @@ export function useVoiceCheckIn() {
     },
     onFailure: (reason) => {
       // Whatever was typed before recording stays in the box.
-      go('idle');
+      settle();
       showNotice(FAILURE_NOTICE[reason]);
     },
   });
@@ -92,14 +109,14 @@ export function useVoiceCheckIn() {
     tap();
     if (Date.now() - startedAtRef.current < MIN_RECORDING_MS) {
       speech.abort();
-      go('idle');
+      settle();
       showNotice('too-short', TOO_SHORT_NOTICE_MS);
       return;
     }
     speech.stop();
     go('transcribing');
     AccessibilityInfo.announceForAccessibility('Transcribing');
-  }, [go, showNotice, speech]);
+  }, [go, settle, showNotice, speech]);
 
   /** Finger down on the mic. */
   const pressIn = useCallback(async () => {
@@ -127,12 +144,12 @@ export function useVoiceCheckIn() {
       AccessibilityInfo.announceForAccessibility('Recording');
       maxTimer.current = setTimeout(release, MAX_RECORDING_MS);
     } catch {
-      go('idle');
+      settle();
       showNotice('mic-error');
     } finally {
       startingRef.current = false;
     }
-  }, [go, release, showNotice, speech]);
+  }, [go, release, settle, showNotice, speech]);
 
   /** Throws the recording away (user left the Home tab). */
   const discard = useCallback(() => {
@@ -141,14 +158,18 @@ export function useVoiceCheckIn() {
     clearTimeout(maxTimer.current);
     setRecordingStartedAt(null);
     speech.abort();
-    go('idle');
-  }, [go, speech]);
+    settle();
+  }, [settle, speech]);
 
-  const edit = useCallback((text: string) => {
-    if (!text.trim()) recordedAtRef.current = null; // box cleared: start afresh
-    setTranscript(text);
-    setSendError(null);
-  }, []);
+  const edit = useCallback(
+    (text: string) => {
+      if (!text.trim()) recordedAtRef.current = null; // box cleared: start afresh
+      setTranscript(text);
+      setSendError(null);
+      settle(text);
+    },
+    [settle],
+  );
 
   const submit = useCallback(async () => {
     const text = transcript.trim();
@@ -162,16 +183,22 @@ export function useVoiceCheckIn() {
     } catch (e) {
       // Nothing was stored. Keep the words so the user can edit them or record again.
       go('ready');
-      setSendError(isNotEatingUpdate(e) ? 'not-eating' : 'failed');
+      if (isDailyLimitReached(e)) {
+        setSendError('limit');
+        onSubmitted?.(); // the count on screen may be behind
+      } else {
+        setSendError(isNotEatingUpdate(e) ? 'not-eating' : 'failed');
+      }
       return;
     }
+    onSubmitted?.();
     go('sent');
     sentTimer.current = setTimeout(() => {
       recordedAtRef.current = null;
       setTranscript('');
       go('idle');
     }, SENT_MS);
-  }, [go, transcript]);
+  }, [go, onSubmitted, transcript]);
 
   // Backgrounding the app (or a call) counts as lifting the finger.
   useEffect(() => {

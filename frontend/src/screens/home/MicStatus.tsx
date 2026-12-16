@@ -7,12 +7,12 @@ import { formatElapsed } from '../../utils/time';
 import type { Notice, Phase } from '../../voice/useVoiceCheckIn';
 
 const LABEL: Record<Phase, string> = {
-  idle: 'Hold to talk',
+  idle: 'Hold to talk, tell me what you had',
   recording: '',
   transcribing: 'Got it! Transcribing…',
   ready: 'Hold to add more',
-  sending: 'Hold to talk',
-  sent: 'Hold to talk',
+  sending: 'Hold to talk, tell me what you had',
+  sent: 'Hold to talk, tell me what you had',
 };
 
 const NOTICE_TEXT: Record<Notice, string> = {

@@ -1,7 +1,7 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from langchain_core.runnables import RunnableConfig
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import AsyncSessionLocal
 from app.models import User
 from app.repositories.voice_update_repository import VoiceUpdateRepository
+from app.services.daily_limit_service import DailyLimitReachedError, DailyLimitService
 from app.workflows.voice_update_graph import RESUME_NODE, VoiceUpdateContext, voice_update_graph
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ async def _forget(voice_update_id: uuid.UUID) -> None:
 class VoiceUpdateService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
+        self.limits = DailyLimitService(db)
 
     async def process(
         self, user: User, transcript: str, client_timestamp: datetime
@@ -42,9 +44,14 @@ class VoiceUpdateService:
         """Run the voice-update pipeline up to the pause and commit.
 
         An accepted eating update is left paused for log_food_items to finish. Raises
-        NotEatingUpdateError or ClassificationError (JEV), or ExtractionError (Claude);
-        nothing is stored then.
+        DailyLimitReachedError, NotEatingUpdateError or ClassificationError (JEV), or
+        ExtractionError (Claude); nothing is stored then.
         """
+        # Checked before the AI calls so a full day costs none; then end the read transaction
+        # so no DB connection is held while they run.
+        await self.limits.ensure_room(user, datetime.now(UTC))
+        await self.db.commit()
+
         voice_update_id = uuid.uuid4()
         paused = False
         try:
@@ -59,6 +66,15 @@ class VoiceUpdateService:
                 _thread(voice_update_id),
                 context=VoiceUpdateContext(db=self.db),
             )
+            # The authoritative check, against the staged row's own time, so that a request
+            # racing another from the same user can't take the last update twice.
+            try:
+                await self.limits.ensure_staged_within_limit(
+                    user.id, state["voice_update_created_at"]
+                )
+            except DailyLimitReachedError:
+                await self.db.rollback()
+                raise
             await self.db.commit()
             paused = state["eating_status"] == "accepted"
         finally:

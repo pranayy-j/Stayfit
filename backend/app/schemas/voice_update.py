@@ -7,6 +7,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 # ~250 words of speech.
 MAX_TRANSCRIPT_CHARS = 1_500
 
+# 429 detail when a user without premium has used all of today's voice updates.
+DAILY_LIMIT_DETAIL = "Daily limit reached"
+
 # 422 detail when JEV judges the transcript not to be an eating update. The FE matches on it.
 NOT_EATING_UPDATE_DETAIL = "Not an eating update"
 
