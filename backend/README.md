@@ -61,8 +61,9 @@ which also guards against cross-site request forgery. Web origins must be listed
 
 `POST /v1/voice-update` runs the LangGraph pipeline in `app/workflows/voice_update_graph.py`:
 
-1. **Classify** (JEV via `langchain-typesafe`): is this about eating? If not, the update is stored
-   and that's it.
+1. **Classify** (JEV via `langchain-typesafe`): is this about eating? If not, the run stops,
+   nothing is stored, and the API responds `422` with `{"detail": "Not an eating update"}`; the app
+   shows a message asking the user to mention what they ate or drank.
 2. **Extract** (Claude): each food's name, quantity and time. Every eating update is accepted:
    an unclear time is taken as the time of recording, an unclear quantity as one serving, and a
    word that isn't a food is dropped. If no food is left, the update is stored with nothing to log.

@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import json
 from collections.abc import Callable, Iterator
 
 import httpx2
@@ -42,9 +43,10 @@ def fake_jev(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., list[htt
 def test_sends_criteria_and_transcript(fake_jev) -> None:
     requests = fake_jev(jev_reply(0.98))
     assert asyncio.run(eating_classifier.is_eating_update("I ate two eggs")) is True
-    payload = requests[0].read().decode()
-    assert "I ate two eggs" in payload
-    assert "An eating update says the user ate" in payload
+    payload = json.loads(requests[0].read())
+    assert payload["state"] == "I ate two eggs"
+    question = payload["questions"]["is_eating_update"]
+    assert question["instructions"] == eating_classifier.EATING_UPDATE_CRITERIA
 
 
 def test_threshold_is_exclusive(fake_jev) -> None:

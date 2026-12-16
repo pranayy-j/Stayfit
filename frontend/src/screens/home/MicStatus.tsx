@@ -10,7 +10,7 @@ const LABEL: Record<Phase, string> = {
   idle: 'Hold to talk',
   recording: '',
   transcribing: 'Got it! Transcribing…',
-  ready: 'Hold to re-record',
+  ready: 'Hold to add more',
   sending: 'Hold to talk',
   sent: 'Hold to talk',
 };

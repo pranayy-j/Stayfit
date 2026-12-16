@@ -3,11 +3,14 @@ import { AccessibilityInfo, AppState, Keyboard } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
 
-import { ApiError, postVoiceUpdate } from '../api/client';
+import { MAX_TRANSCRIPT_CHARS, isNotEatingUpdate, postVoiceUpdate } from '../api/client';
 import { toLocalIsoString } from '../utils/time';
 import { type CaptureFailure, useSpeechCapture } from './useSpeechCapture';
 
 export type Phase = 'idle' | 'recording' | 'transcribing' | 'ready' | 'sending' | 'sent';
+
+/** Why Submit didn't go through: the send failed, or the API said it isn't an eating update. */
+export type SendError = 'failed' | 'not-eating';
 
 /** Short message under the mic. */
 export type Notice = 'too-short' | 'permission' | 'heard-nothing' | 'mic-error';
@@ -23,23 +26,33 @@ const FAILURE_NOTICE: Record<CaptureFailure, Notice> = {
   error: 'mic-error',
 };
 
+/** Phases in which the box can be typed in and submitted. */
+const isEditable = (phase: Phase) => phase === 'idle' || phase === 'ready';
+
+/** Puts what was just said after what is already in the box. */
+const appendSpoken = (typed: string, spoken: string) =>
+  [typed.trim(), spoken].filter(Boolean).join(' ').slice(0, MAX_TRANSCRIPT_CHARS);
+
 const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
 /**
- * The Home check-in flow (BEHAVIOR.md §4): hold to record, release to transcribe on the
- * device, edit, submit. The screen renders `phase` and calls the handlers.
+ * The Home check-in flow (BEHAVIOR.md §4): type and/or hold to record, release to transcribe
+ * on the device, edit, submit. What is said is added after any text already in the box. The
+ * screen renders `phase` and calls the handlers.
  */
 export function useVoiceCheckIn() {
   const [phase, setPhase] = useState<Phase>('idle');
   const [transcript, setTranscript] = useState('');
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [sendFailed, setSendFailed] = useState(false);
+  const [sendError, setSendError] = useState<SendError | null>(null);
 
   // Handlers run from native events and timers, so they read the live values from refs.
   const phaseRef = useRef<Phase>('idle');
   const startedAtRef = useRef(0);
+  // When the speech now in the box was recorded (the first recording since it was last cleared).
   const recordedAtRef = useRef<Date | null>(null);
+  const recordingFromRef = useRef<Date | null>(null);
   const pressingRef = useRef(false);
   const startingRef = useRef(false);
   const maxTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -59,11 +72,12 @@ export function useVoiceCheckIn() {
 
   const speech = useSpeechCapture({
     onTranscript: (text) => {
-      setTranscript(text);
+      recordedAtRef.current ??= recordingFromRef.current;
+      setTranscript((typed) => appendSpoken(typed, text));
       go('ready');
     },
     onFailure: (reason) => {
-      setTranscript('');
+      // Whatever was typed before recording stays in the box.
       go('idle');
       showNotice(FAILURE_NOTICE[reason]);
     },
@@ -90,11 +104,11 @@ export function useVoiceCheckIn() {
   /** Finger down on the mic. */
   const pressIn = useCallback(async () => {
     const current = phaseRef.current;
-    if ((current !== 'idle' && current !== 'ready') || startingRef.current) return;
+    if (!isEditable(current) || startingRef.current) return;
     pressingRef.current = true;
     startingRef.current = true;
     showNotice(null);
-    setSendFailed(false);
+    setSendError(null);
     try {
       const result = await speech.start();
       if (result === 'denied') return showNotice('permission');
@@ -105,10 +119,10 @@ export function useVoiceCheckIn() {
         return showNotice('too-short', TOO_SHORT_NOTICE_MS);
       }
       tap();
-      recordedAtRef.current = new Date();
+      Keyboard.dismiss();
+      recordingFromRef.current = new Date();
       startedAtRef.current = Date.now();
       setRecordingStartedAt(startedAtRef.current);
-      setTranscript('');
       go('recording');
       AccessibilityInfo.announceForAccessibility('Recording');
       maxTimer.current = setTimeout(release, MAX_RECORDING_MS);
@@ -131,28 +145,29 @@ export function useVoiceCheckIn() {
   }, [go, speech]);
 
   const edit = useCallback((text: string) => {
+    if (!text.trim()) recordedAtRef.current = null; // box cleared: start afresh
     setTranscript(text);
-    setSendFailed(false);
+    setSendError(null);
   }, []);
 
   const submit = useCallback(async () => {
     const text = transcript.trim();
-    if (phaseRef.current !== 'ready' || !text) return;
+    if (!isEditable(phaseRef.current) || !text) return;
     Keyboard.dismiss();
     go('sending');
-    setSendFailed(false);
+    setSendError(null);
     try {
+      // Typed only, nothing recorded: the time of sending is when the user told us.
       await postVoiceUpdate(text, toLocalIsoString(recordedAtRef.current ?? new Date()));
     } catch (e) {
-      // 422 "needs detail": nothing is logged, and for now the app says nothing about it.
-      if (!(e instanceof ApiError && e.status === 422)) {
-        go('ready');
-        setSendFailed(true);
-        return;
-      }
+      // Nothing was stored. Keep the words so the user can edit them or record again.
+      go('ready');
+      setSendError(isNotEatingUpdate(e) ? 'not-eating' : 'failed');
+      return;
     }
     go('sent');
     sentTimer.current = setTimeout(() => {
+      recordedAtRef.current = null;
       setTranscript('');
       go('idle');
     }, SENT_MS);
@@ -183,8 +198,9 @@ export function useVoiceCheckIn() {
     transcript,
     recordingStartedAt,
     notice,
-    sendFailed,
-    canSubmit: phase === 'ready' && transcript.trim().length > 0,
+    sendError,
+    editable: isEditable(phase),
+    canSubmit: isEditable(phase) && transcript.trim().length > 0,
     pressIn,
     release,
     edit,

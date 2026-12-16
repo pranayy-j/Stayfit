@@ -51,7 +51,7 @@ export default function HomeScreen() {
 
         <TranscriptBox
           value={checkIn.transcript}
-          editable={checkIn.phase === 'ready'}
+          editable={checkIn.editable}
           transcribing={checkIn.phase === 'transcribing'}
           onChangeText={checkIn.edit}
           onFocus={() => scrollRef.current?.scrollToEnd()}
@@ -59,7 +59,7 @@ export default function HomeScreen() {
         <SubmitButton
           phase={checkIn.phase}
           enabled={checkIn.canSubmit}
-          failed={checkIn.sendFailed}
+          error={checkIn.sendError}
           onPress={checkIn.submit}
         />
       </ScrollView>

@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from app.db import SessionLocal
 from app.main import app
 from app.models import CalorieChartItem, EatingTrackerEntry, User, VoiceUpdate
-from app.schemas.voice_update import MAX_TRANSCRIPT_CHARS
+from app.schemas.voice_update import MAX_TRANSCRIPT_CHARS, NOT_EATING_UPDATE_DETAIL
 from app.services import eating_classifier, food_extractor, nutrition_estimator
 from app.services.eating_classifier import ClassificationError
 from app.services.food_extractor import ExtractedFoodItem, ExtractionError
@@ -191,7 +191,7 @@ def test_extract_node_resolves_meal_time(claude_items: list) -> None:
     assert item.meal == Meal.lunch
 
 
-def test_voice_update_not_eating_skips_claude(
+def test_not_eating_update_is_rejected_and_skips_claude(
     jev_probability: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def must_not_run(_: str) -> list:
@@ -199,8 +199,10 @@ def test_voice_update_not_eating_skips_claude(
 
     monkeypatch.setattr(food_extractor, "extract_food_items", must_not_run)
     jev_probability["p"] = 0.1
-    body = client.post("/v1/voice-update", json=PAYLOAD, headers=auth_header()).json()
-    assert body["eating_status"] is None
+    res = client.post("/v1/voice-update", json=PAYLOAD, headers=auth_header())
+    assert res.status_code == 422
+    assert res.json() == {"detail": NOT_EATING_UPDATE_DETAIL}
+    assert stored_count() == 0
 
 
 def test_voice_update_claude_failure_returns_502(
@@ -218,7 +220,6 @@ def test_voice_update_claude_failure_returns_502(
 
 
 def test_voice_update_is_stored(jev_probability: dict) -> None:
-    jev_probability["p"] = 0.2
     before = datetime.now(UTC)
     body = client.post("/v1/voice-update", json=PAYLOAD, headers=auth_header()).json()
 
@@ -231,14 +232,15 @@ def test_voice_update_is_stored(jev_probability: dict) -> None:
     assert row.client_timestamp == datetime.fromisoformat(PAYLOAD["timestamp"])
     assert row.created_at >= before
     assert row.timezone == "Asia/Kolkata"
-    assert row.is_eating_update is False
+    assert row.is_eating_update is True
 
 
 @pytest.mark.parametrize("p", [0.75, 0.2])
-def test_voice_update_at_or_below_threshold_is_not(jev_probability: dict, p: float) -> None:
+def test_voice_update_at_or_below_threshold_is_rejected(jev_probability: dict, p: float) -> None:
     jev_probability["p"] = p
     res = client.post("/v1/voice-update", json=PAYLOAD, headers=auth_header())
-    assert res.json()["is_eating_update"] is False
+    assert res.status_code == 422
+    assert res.json() == {"detail": NOT_EATING_UPDATE_DETAIL}
 
 
 def test_voice_update_jev_failure_returns_502(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -434,12 +436,14 @@ def test_estimate_failure_marks_failed_and_stores_no_food(
 
 def test_not_eating_has_no_food_logging(jev_probability: dict, estimator_calls: list) -> None:
     jev_probability["p"] = 0.1
-    body = client.post("/v1/voice-update", json=PAYLOAD, headers=auth_header()).json()
+    res = client.post("/v1/voice-update", json=PAYLOAD, headers=auth_header())
 
-    assert logging_status(body["id"]) is None
+    assert res.status_code == 422
     assert estimator_calls == []
     assert tracker_rows() == []
-    assert is_forgotten(body["id"])
+    # The rejected run's checkpoints are dropped (threads read since may be left empty).
+    storage = voice_update_graph.checkpointer.storage
+    assert not any(checkpoints for thread in storage.values() for checkpoints in thread.values())
 
 
 # --- Foods are found by exact chart name only ------------------------------------------
