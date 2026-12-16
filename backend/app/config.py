@@ -1,3 +1,4 @@
+import uuid
 from pathlib import Path
 
 from pydantic import field_validator
@@ -36,6 +37,9 @@ class Settings(BaseSettings):
 
     # Anthropic key for Claude (food extraction).
     anthropic_api_key: str | None = None
+
+    # The only user allowed to call the admin endpoints (signed in as usual). Not a secret.
+    admin_user_id: uuid.UUID | None = uuid.UUID("b21bc818-4f6c-4819-aa93-43b66b707db1")
 
     @field_validator("database_url", "database_url_unpooled")
     @classmethod

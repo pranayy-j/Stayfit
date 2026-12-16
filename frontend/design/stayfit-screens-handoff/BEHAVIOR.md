@@ -64,7 +64,7 @@ Data kept after sign-in: user id, first name (for "Hello {firstName}!"), first l
 | Element | Does |
 |---|---|
 | Small logo + "Stayfit" | Decoration. Not tappable. |
-| **Avatar** circle (user's initial) | For now: not tappable. Later it can open a profile / sign-out menu. *(Suggestion: add "Sign out" here when a settings screen exists.)* |
+| **Avatar** circle (user's initial) | For now: not tappable. Later it can open a profile / sign-out menu. *(Suggestion: add "Sign out" here when a settings screen exists.)* For a premium user, a small "PREMIUM" label sits under the avatar. |
 
 ---
 
@@ -84,6 +84,8 @@ Ready ──Submit──► Sending ──ok──► Sent (≈2 s) ──► Id
 ### 4.1 Greeting
 "Hello {firstName}!" — first name from the Google profile. If no name, show "Hello there!".
 
+Users without premium get **8 updates a day**, from midnight to midnight in their own timezone. Under the prompt line: "3/8 updates logged" (from `GET /v1/usage`, reloaded when Home comes into view, after each submit, and at the user's midnight). Hidden for premium users, who have no limit. Only stored updates count; a transcript rejected as not about eating doesn't. Submitting with no updates left shows "You've used today's updates. More after midnight." under Submit and keeps the text.
+
 ### 4.2 Mic button (big green circle)
 **Hold-to-record. There is no tap-to-toggle.**
 
@@ -96,7 +98,7 @@ Ready ──Submit──► Sending ──ok──► Sent (≈2 s) ──► Id
 | Pressing in **Transcribing** or **Sending** | Ignored. The mic shows a pale/disabled look. |
 | Permission denied | Stay in Idle, show "Stayfit needs the microphone to hear you" with an **Open settings** text button that opens the phone's app settings. |
 
-Label under the mic by state: Idle "Hold to talk" · Recording black pill with timer · Transcribing "Got it! Transcribing…" · Ready "Hold to add more" · Sent "Hold to talk".
+Label under the mic by state: Idle "Hold to talk" · Recording black pill with timer · Transcribing "Got it! Transcribing…" · Ready "Hold to add more" (whenever the box has text, typed or spoken; clearing it goes back to "Hold to talk") · Sent "Hold to talk".
 
 Accessibility: role button, label "Hold to record", announce "Recording" / "Transcribing" changes.
 

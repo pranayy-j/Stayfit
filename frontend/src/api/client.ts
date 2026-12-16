@@ -108,6 +108,8 @@ export type User = {
   name: string;
   email: string;
   timezone: string;
+  /** Premium users have no daily limit on updates. */
+  is_premium: boolean;
   created_at: string;
 };
 
@@ -147,6 +149,21 @@ const NOT_EATING_UPDATE_DETAIL = 'Not an eating update';
 
 export const isNotEatingUpdate = (e: unknown) =>
   e instanceof ApiError && e.status === 422 && e.detail === NOT_EATING_UPDATE_DETAIL;
+
+/** 429: the user has used all of today's updates. */
+export const isDailyLimitReached = (e: unknown) => e instanceof ApiError && e.status === 429;
+
+export type DailyUsage = {
+  is_premium: boolean;
+  /** Updates logged today, in the user's timezone. */
+  used: number;
+  /** Updates allowed per day; null for premium. */
+  limit: number | null;
+  /** The user's next local midnight, when `used` goes back to 0. */
+  resets_at: string;
+};
+
+export const getDailyUsage = () => request<DailyUsage>('GET', '/v1/usage', { auth: true });
 
 export type VoiceUpdateResponse = {
   id: string;

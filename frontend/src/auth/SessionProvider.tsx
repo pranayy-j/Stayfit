@@ -10,6 +10,8 @@ type SessionValue = {
   restoring: boolean;
   signIn: (idToken: string) => Promise<void>;
   signOut: () => Promise<void>;
+  /** Updates the signed-in user's premium status when the API reports a change. */
+  setPremium: (isPremium: boolean) => void;
 };
 
 const SessionContext = createContext<SessionValue | null>(null);
@@ -33,9 +35,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  const setPremium = useCallback((isPremium: boolean) => {
+    setUser((prev) => (prev && prev.is_premium !== isPremium ? { ...prev, is_premium: isPremium } : prev));
+  }, []);
+
   const value = useMemo(
-    () => ({ user, restoring, signIn, signOut }),
-    [user, restoring, signIn, signOut],
+    () => ({ user, restoring, signIn, signOut, setPremium }),
+    [user, restoring, signIn, signOut, setPremium],
   );
   return <SessionContext value={value}>{children}</SessionContext>;
 }

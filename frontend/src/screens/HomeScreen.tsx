@@ -5,6 +5,7 @@ import { useUser } from '../auth/SessionProvider';
 import { firstName } from '../auth/userName';
 import { TabScreen } from '../components/TabScreen';
 import { colors, em, fonts } from '../theme';
+import { useDailyUsage } from '../usage/useDailyUsage';
 import { useVoiceCheckIn } from '../voice/useVoiceCheckIn';
 import { MicButton } from './home/MicButton';
 import { MicStatus } from './home/MicStatus';
@@ -14,7 +15,8 @@ import { TranscriptBox } from './home/TranscriptBox';
 /** Voice check-in: hold the mic, check the words, submit. */
 export default function HomeScreen() {
   const name = firstName(useUser());
-  const checkIn = useVoiceCheckIn();
+  const { usage, refresh: refreshUsage } = useDailyUsage();
+  const checkIn = useVoiceCheckIn({ onSubmitted: refreshUsage });
   const scrollRef = useRef<ScrollViewInstance>(null);
   const keyboardOpen = useKeyboardOpen(() => scrollRef.current?.scrollToEnd());
 
@@ -33,7 +35,14 @@ export default function HomeScreen() {
           <Text style={styles.hello} accessibilityRole="header">
             Hello {name ?? 'there'}!
           </Text>
-          <Text style={styles.prompt}>Hold the mic and tell me what you ate.</Text>
+          {usage && usage.limit !== null && (
+            <Text style={styles.usage} accessibilityLiveRegion="polite">
+              <Text style={styles.usageCount}>
+                {usage.used}/{usage.limit}
+              </Text>{' '}
+              daily updates logged
+            </Text>
+          )}
         </View>
 
         <View style={styles.micArea}>
@@ -102,5 +111,7 @@ const styles = StyleSheet.create({
     color: colors.ink,
   },
   prompt: { fontFamily: fonts.body, fontSize: 16, color: colors.inkSoft },
+  usage: { fontFamily: fonts.bodySemi, fontSize: 14, color: colors.inkSoft },
+  usageCount: { fontFamily: fonts.bodyExtraBold, color: colors.ink },
   micArea: { flex: 1, minHeight: 280, alignItems: 'center', justifyContent: 'center', gap: 14 },
 });

@@ -41,6 +41,8 @@ Requests flow `controllers → services → repositories`; each layer only calls
 | `POST /v1/voice-update` | Classify a transcript and, for an eating update, log its foods |
 | `GET /v1/days/{YYYY-MM-DD}` | The foods logged on that day, one entry per food, earliest first |
 | `GET /v1/days?month=YYYY-MM` | The days of that month with at least one food logged |
+| `GET /v1/usage` | Today's voice updates against the daily limit, in the user's timezone |
+| `POST /v1/admin/premium` | Make a user premium (body `{"user_id": ...}`); admin only |
 
 ## Auth
 
@@ -75,6 +77,30 @@ which also guards against cross-site request forgery. Web origins must be listed
    `failed`.
 
 The paused run is held in memory, so a restart between steps 3 and 4 leaves that update `pending`.
+
+## Daily limit and premium
+
+Users without premium may store **8 voice updates a day** (`DAILY_UPDATE_LIMIT`). A day runs from
+midnight to midnight in the user's IANA timezone (`users.timezone`), turned into UTC bounds with
+`zoneinfo` from calendar dates, so DST days are 23 or 25 hours long. Updates count by the server's
+`created_at`, not the phone's clock. Transcripts rejected as not about eating aren't stored and
+don't count. Over the limit, `POST /v1/voice-update` answers `429` with a `Retry-After` header (the
+seconds to the user's midnight).
+
+The limit is checked twice: once before the AI calls, so a full day costs none, and again after
+the new row is staged, with the user's row locked (`SELECT … FOR NO KEY UPDATE`) until commit. Two
+requests from one user therefore can't both take the last update.
+
+New users aren't premium. Premium users have no limit. Only the admin (`ADMIN_USER_ID`, by
+default the owner's user id) may make a user premium, signed in as usual. For curl, mint a
+short-lived admin access token with the server's `JWT_SECRET`:
+
+```bash
+TOKEN=$(uv run python -m scripts.admin_token)
+curl -X POST http://localhost:8000/v1/admin/premium \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"user_id": "<user uuid>"}'
+```
 
 ## Migrations
 

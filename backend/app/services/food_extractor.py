@@ -14,7 +14,10 @@ from app.services.meal_time import TimeReference
 
 logger = logging.getLogger(__name__)
 
-MODEL = "claude-sonnet-5-5"
+# Haiku: structured extraction on the request path, on every eating update, so speed and
+# price matter most here. Nutrition estimates stay on Sonnet (see nutrition_estimator).
+MODEL = "claude-haiku-5-5"
+# Set explicitly: medium is Haiku 5.5's default today, but defaults differ across models.
 EFFORT = "medium"
 TIMEOUT_SECONDS = 60.0
 MAX_TOKENS = 16_000
@@ -132,11 +135,10 @@ def _get_extractor() -> Runnable:
             timeout=TIMEOUT_SECONDS,
             # Retries 429/5xx/connection errors with backoff (Anthropic SDK default is 2).
             max_retries=2,
-            # On a safety decline, the API re-runs the request on a fallback model it picks.
-            betas=["server-side-fallback-2026-07-01"],
-            model_kwargs={"fallbacks": "default"},
+            # No server-side refusal fallback: Haiku 5.5 doesn't support one. A refusal leaves
+            # no parsed output, which extract_food_items raises as ExtractionError.
         )
-        # json_schema = native structured outputs; Sonnet 5.5 rejects forced tool_choice.
+        # json_schema = native structured outputs: the reply is validated against the schema.
         _extractor = _model.with_structured_output(
             FoodExtraction, method="json_schema", include_raw=True
         )
