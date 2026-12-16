@@ -1,13 +1,17 @@
 """LangGraph pipeline for a voice update.
 
-    START → classify_transcript ─┬─ eating ──→ extract_food_items ─┐
-                                 └─ not eating ─────────────────────┴→ save
+    START → classify_transcript ─┬─ eating ──────→ extract_food_items → save
+                                 └─ not eating ──→ reject_not_eating_update ✗ (raises)
 
-    save (save_voice_update) ─┬─ not eating, or no food recognized → END
+    save (save_voice_update) ─┬─ no food recognized → END
                               └─ accepted → ⏸ pause: the service commits and responds 200
                                             ↓ resumed by a background task
                                  lookup_foods ─┬─ all in calorie_chart ─────────┐
                                                └─ new names → estimate_nutrition ┴→ save_food_logs
+
+A transcript JEV doesn't judge to be an eating update is rejected: reject_not_eating_update
+raises NotEatingUpdateError, so nothing is stored and the user is told it isn't an eating
+update.
 
 An eating update is always accepted; nothing goes back to the user for more detail. Unclear
 parts get defaults: an unclear time is taken as the time of recording, an unclear quantity as one
@@ -42,6 +46,7 @@ from app.repositories.calorie_chart_repository import CalorieChartRepository
 from app.repositories.eating_tracker_repository import EatingTrackerRepository
 from app.repositories.voice_update_repository import VoiceUpdateRepository
 from app.services import eating_classifier, food_extractor, nutrition_estimator
+from app.services.eating_classifier import NotEatingUpdateError
 from app.services.meal_time import Meal, TimeReference, meal_at, resolve_consumed_at
 from app.services.nutrition import consumed_nutrition
 from app.services.nutrition_estimator import FoodNutrition
@@ -99,7 +104,12 @@ async def classify_transcript(state: VoiceUpdateState) -> dict:
 
 
 def route_after_classify(state: VoiceUpdateState) -> str:
-    return "extract_food_items" if state["is_eating_update"] else "save_voice_update"
+    return "extract_food_items" if state["is_eating_update"] else "reject_not_eating_update"
+
+
+async def reject_not_eating_update(state: VoiceUpdateState) -> dict:
+    # Raising ends the run before anything is stored; the controller tells the user why.
+    raise NotEatingUpdateError
 
 
 async def extract_food_items(state: VoiceUpdateState) -> dict:
@@ -212,6 +222,7 @@ async def save_food_logs(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateCo
 def build_voice_update_graph():
     graph = StateGraph(VoiceUpdateState, context_schema=VoiceUpdateContext)
     graph.add_node(classify_transcript)
+    graph.add_node(reject_not_eating_update)
     graph.add_node(extract_food_items)
     graph.add_node(save_voice_update)
     graph.add_node(lookup_foods)
@@ -220,8 +231,11 @@ def build_voice_update_graph():
     # All AI calls run before touching the DB, so no connection is held while waiting on them.
     graph.add_edge(START, "classify_transcript")
     graph.add_conditional_edges(
-        "classify_transcript", route_after_classify, ["extract_food_items", "save_voice_update"]
+        "classify_transcript",
+        route_after_classify,
+        ["extract_food_items", "reject_not_eating_update"],
     )
+    graph.add_edge("reject_not_eating_update", END)
     graph.add_edge("extract_food_items", "save_voice_update")
     graph.add_conditional_edges("save_voice_update", route_after_save, [RESUME_NODE, END])
     graph.add_conditional_edges(

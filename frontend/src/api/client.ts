@@ -11,8 +11,20 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
+    /** The API's `detail` when it is a message (not a validation error list). */
+    public detail?: string,
   ) {
     super(message);
+  }
+}
+
+/** Reads `{"detail": "..."}` from an error response, if that is what it holds. */
+async function errorDetail(res: Response): Promise<string | undefined> {
+  try {
+    const body = (await res.json()) as { detail?: unknown };
+    return typeof body.detail === 'string' ? body.detail : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -82,7 +94,11 @@ async function request<T>(method: string, path: string, options: RequestOptions 
     if (refreshed || IS_WEB) res = await send(method, path, body, await accessToken());
   }
   if (!res.ok) {
-    throw new ApiError(`${method} ${path} failed with ${res.status}`, res.status);
+    throw new ApiError(
+      `${method} ${path} failed with ${res.status}`,
+      res.status,
+      await errorDetail(res),
+    );
   }
   return res.json() as Promise<T>;
 }
@@ -126,10 +142,17 @@ export const logout = (refreshToken?: string) =>
 /** Longest transcript the API accepts (backend MAX_TRANSCRIPT_CHARS). */
 export const MAX_TRANSCRIPT_CHARS = 1_500;
 
+/** 422 detail when the transcript isn't an eating update (backend NOT_EATING_UPDATE_DETAIL). */
+const NOT_EATING_UPDATE_DETAIL = 'Not an eating update';
+
+export const isNotEatingUpdate = (e: unknown) =>
+  e instanceof ApiError && e.status === 422 && e.detail === NOT_EATING_UPDATE_DETAIL;
+
 export type VoiceUpdateResponse = {
   id: string;
   status: 'received';
   created_at: string;
+  /** Always true: a transcript that isn't an eating update is a 422 instead. */
   is_eating_update: boolean;
   eating_status: 'accepted' | null;
 };

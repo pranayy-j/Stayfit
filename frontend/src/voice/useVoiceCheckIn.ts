@@ -3,11 +3,14 @@ import { AccessibilityInfo, AppState, Keyboard } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
 
-import { ApiError, postVoiceUpdate } from '../api/client';
+import { isNotEatingUpdate, postVoiceUpdate } from '../api/client';
 import { toLocalIsoString } from '../utils/time';
 import { type CaptureFailure, useSpeechCapture } from './useSpeechCapture';
 
 export type Phase = 'idle' | 'recording' | 'transcribing' | 'ready' | 'sending' | 'sent';
+
+/** Why Submit didn't go through: the send failed, or the API said it isn't an eating update. */
+export type SendError = 'failed' | 'not-eating';
 
 /** Short message under the mic. */
 export type Notice = 'too-short' | 'permission' | 'heard-nothing' | 'mic-error';
@@ -34,7 +37,7 @@ export function useVoiceCheckIn() {
   const [transcript, setTranscript] = useState('');
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [sendFailed, setSendFailed] = useState(false);
+  const [sendError, setSendError] = useState<SendError | null>(null);
 
   // Handlers run from native events and timers, so they read the live values from refs.
   const phaseRef = useRef<Phase>('idle');
@@ -94,7 +97,7 @@ export function useVoiceCheckIn() {
     pressingRef.current = true;
     startingRef.current = true;
     showNotice(null);
-    setSendFailed(false);
+    setSendError(null);
     try {
       const result = await speech.start();
       if (result === 'denied') return showNotice('permission');
@@ -132,7 +135,7 @@ export function useVoiceCheckIn() {
 
   const edit = useCallback((text: string) => {
     setTranscript(text);
-    setSendFailed(false);
+    setSendError(null);
   }, []);
 
   const submit = useCallback(async () => {
@@ -140,16 +143,14 @@ export function useVoiceCheckIn() {
     if (phaseRef.current !== 'ready' || !text) return;
     Keyboard.dismiss();
     go('sending');
-    setSendFailed(false);
+    setSendError(null);
     try {
       await postVoiceUpdate(text, toLocalIsoString(recordedAtRef.current ?? new Date()));
     } catch (e) {
-      // 422 "needs detail": nothing is logged, and for now the app says nothing about it.
-      if (!(e instanceof ApiError && e.status === 422)) {
-        go('ready');
-        setSendFailed(true);
-        return;
-      }
+      // Nothing was stored. Keep the words so the user can edit them or record again.
+      go('ready');
+      setSendError(isNotEatingUpdate(e) ? 'not-eating' : 'failed');
+      return;
     }
     go('sent');
     sentTimer.current = setTimeout(() => {
@@ -183,7 +184,7 @@ export function useVoiceCheckIn() {
     transcript,
     recordingStartedAt,
     notice,
-    sendFailed,
+    sendError,
     canSubmit: phase === 'ready' && transcript.trim().length > 0,
     pressIn,
     release,

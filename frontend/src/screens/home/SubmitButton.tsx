@@ -3,12 +3,17 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { CheckIcon } from '../../components/icons';
 import { Spinner } from '../../components/Spinner';
 import { border, colors, fonts, radius, shadow } from '../../theme';
-import type { Phase } from '../../voice/useVoiceCheckIn';
+import type { Phase, SendError } from '../../voice/useVoiceCheckIn';
 
-type Props = { phase: Phase; enabled: boolean; failed: boolean; onPress: () => void };
+const ERROR_TEXT: Record<SendError, string> = {
+  failed: "Couldn't send. Try again.",
+  'not-eating': "That's not an eating update. Tell me what you ate or drank.",
+};
+
+type Props = { phase: Phase; enabled: boolean; error: SendError | null; onPress: () => void };
 
 /** Full-width Submit; its look follows the check-in phase (DESIGN.md §4.2). */
-export function SubmitButton({ phase, enabled, failed, onPress }: Props) {
+export function SubmitButton({ phase, enabled, error, onPress }: Props) {
   return (
     <View style={styles.wrap}>
       {phase === 'sent' ? (
@@ -41,9 +46,9 @@ export function SubmitButton({ phase, enabled, failed, onPress }: Props) {
           <Text style={[styles.submitText, !enabled && styles.disabledText]}>Submit</Text>
         </Pressable>
       )}
-      {failed && (
+      {error && (
         <Text style={styles.error} accessibilityLiveRegion="polite">
-          Couldn&apos;t send. Try again.
+          {ERROR_TEXT[error]}
         </Text>
       )}
     </View>

@@ -7,6 +7,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 # ~250 words of speech.
 MAX_TRANSCRIPT_CHARS = 1_500
 
+# 422 detail when JEV judges the transcript not to be an eating update. The FE matches on it.
+NOT_EATING_UPDATE_DETAIL = "Not an eating update"
+
 
 class VoiceUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -32,13 +35,17 @@ class VoiceUpdateResponse(BaseModel):
     id: uuid.UUID = Field(description="ID of the stored voice update.")
     status: Literal["received"] = "received"
     created_at: datetime = Field(description="When the server stored the update (UTC).")
-    is_eating_update: bool = Field(description="True if the transcript describes the user eating.")
+    is_eating_update: bool = Field(
+        description=(
+            "Always true: a transcript that isn't an eating update gets a 422 instead. "
+            "Kept for compatibility."
+        )
+    )
     eating_status: Literal["accepted"] | None = Field(
         default=None,
         description=(
             "accepted: at least one food was recognized; calories and macros are logged in the "
             "background after this response, with defaults for any unclear time (the time of "
-            "recording) or quantity (one serving). null: not an eating update, or no food in it "
-            "was recognized."
+            "recording) or quantity (one serving). null: no food in it was recognized."
         ),
     )

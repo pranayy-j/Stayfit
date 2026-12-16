@@ -42,7 +42,8 @@ class VoiceUpdateService:
         """Run the voice-update pipeline up to the pause and commit.
 
         An accepted eating update is left paused for log_food_items to finish. Raises
-        ClassificationError (JEV) or ExtractionError (Claude); nothing is stored then.
+        NotEatingUpdateError or ClassificationError (JEV), or ExtractionError (Claude);
+        nothing is stored then.
         """
         voice_update_id = uuid.uuid4()
         paused = False

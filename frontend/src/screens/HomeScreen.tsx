@@ -59,7 +59,7 @@ export default function HomeScreen() {
         <SubmitButton
           phase={checkIn.phase}
           enabled={checkIn.canSubmit}
-          failed={checkIn.sendFailed}
+          error={checkIn.sendError}
           onPress={checkIn.submit}
         />
       </ScrollView>

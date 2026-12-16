@@ -10,10 +10,11 @@ from app.models import User
 from app.schemas.common import UNAUTHORIZED, ErrorResponse
 from app.schemas.voice_update import (
     MAX_TRANSCRIPT_CHARS,
+    NOT_EATING_UPDATE_DETAIL,
     VoiceUpdateRequest,
     VoiceUpdateResponse,
 )
-from app.services.eating_classifier import ClassificationError
+from app.services.eating_classifier import ClassificationError, NotEatingUpdateError
 from app.services.food_extractor import ExtractionError
 from app.services.voice_update_service import VoiceUpdateService, log_food_items_in_background
 
@@ -34,6 +35,13 @@ def get_voice_update_service(
     responses={
         **UNAUTHORIZED,
         413: {"model": ErrorResponse, "description": "Transcript too long"},
+        422: {
+            "model": ErrorResponse,
+            "description": (
+                f'Not an eating update (detail "{NOT_EATING_UPDATE_DETAIL}"); nothing is stored. '
+                "Request validation errors also use 422, with a list as detail."
+            ),
+        },
         502: {"model": ErrorResponse, "description": "JEV or Claude call failed"},
     },
 )
@@ -47,6 +55,8 @@ async def voice_update(
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Transcript too long")
     try:
         result = await service.process(user, body.voice_transcript, body.timestamp)
+    except NotEatingUpdateError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, NOT_EATING_UPDATE_DETAIL) from e
     except ClassificationError as e:
         logger.exception("JEV classification failed for user %s", user.id)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Transcript classification failed") from e

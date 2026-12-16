@@ -14,8 +14,44 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 # Passed to JEV verbatim; keep wording unchanged unless the product definition changes.
-EATING_UPDATE_CRITERIA = """An eating update says the user ate or drank something with calories, or eating currently or will eat in future(all three tenses should be equally prioritised, tense should not create a difference), only the name of caloric food item in the statement without any quantity or time reference is also an eating update for example 'egg', 'fish', 'milk', 'prawns' or any specific animal part like 'chicken leg piece', 'goat liver', 'cow beef' etc should also be considered as an eating update. You need to decide wether the statement is eating update or not. The food should also be specifically mentioned what did you eat, very generalised vague food category without any item name wont count. It should also only deal with user's eating updates, not with any user's relatives/friends/family or any other referenced name.
-If its a long text even with very less statement containing food update that fulfils previous mentioned criterias, consider it as an eating update."""  # noqa: E501
+EATING_UPDATE_CRITERIA = """You are a classifier. Decide whether the user's message is an EATING UPDATE. Answer only "yes" or "no".
+
+A message is an eating update if it meets Rule A or Rule B, and also meets Rule C.
+
+RULE A – Eating statement:
+At least one statement in the message clearly says that the USER ate, drank, is eating/drinking, or will eat/drink a specific caloric food or drink. Past, present and future tense all count equally (e.g. "I ate poha", "having tea now", "will eat dal rice tonight", "going to have a banana").
+
+RULE B – Food names only:
+The message contains ONLY the names of one or more specific caloric food items, with or without quantity/time and with nothing else (e.g. "egg", "fish", "milk", "prawns", "2 rotis", "chicken leg piece", "goat liver", "cow beef", "vada pav and chai"). This is treated as the user logging what they ate.
+
+RULE C – Specific food:
+The food must be a specific, named item. Vague categories with no item name do not count (e.g. "I ate something", "had food", "ate junk", "had lunch", "had snacks").
+
+NOT an eating update:
+- A food name placed inside a sentence that is about something else, with no statement that the user ate, is eating, or will eat it. The food word alone is not enough once the message has other content.
+  e.g. "tomorrow is thursday vada pav", "vada pav shop is closed", "the weather is nice, pizza"
+- Statements that mention food without the user eating it: liking, wanting to know, cooking for others, buying, prices, recipes, cravings without eating, or skipping food.
+  e.g. "I love biryani", "how many calories in a dosa?", "bought eggs", "I didn't eat the pizza"
+- Eating by anyone other than the user (family, friends, or any other named person).
+  e.g. "my mom ate idli", "Rahul is having burger"
+- Non-caloric items only (e.g. "water", "black coffee without sugar" if treated as zero calorie, "medicine").
+
+Long messages:
+If a long message contains even one statement that meets Rule A and Rule C, it is an eating update, even if the rest of the message is about other things.
+e.g. "Had a long meeting today, then ate 2 parathas, now going to sleep" → yes
+
+Examples:
+"egg" → yes
+"chicken leg piece" → yes
+"2 bananas and milk" → yes
+"I'll have dal rice tonight" → yes
+"eating vada pav right now" → yes
+"tomorrow is thursday" → no
+"tomorrow is thursday vada pav" → no
+"tomorrow is thursday, I'll eat vada pav" → yes
+"my brother ate pizza" → no
+"I had lunch" → no
+"I love paneer" → no"""  # noqa: E501
 
 # JEV's noul is P(yes) in [0, 1]; strictly above this counts as an eating update.
 EATING_UPDATE_THRESHOLD = 0.75
@@ -28,6 +64,10 @@ MAX_ATTEMPTS = 3
 
 class ClassificationError(Exception):
     """JEV could not classify the transcript (misconfiguration or API failure)."""
+
+
+class NotEatingUpdateError(Exception):
+    """JEV judged the transcript not to be an eating update."""
 
 
 # One long-lived classifier (and HTTP connection pool) per process, created on first use so
