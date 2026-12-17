@@ -121,7 +121,7 @@ The paused run is held in memory, so a restart between steps 3 and 4 leaves that
 
 ## Daily limit and premium
 
-Users without premium may store **8 voice updates a day** (`DAILY_UPDATE_LIMIT`). A day runs from
+Users without premium may store **6 voice updates a day** (`DAILY_UPDATE_LIMIT`). A day runs from
 midnight to midnight in the user's IANA timezone (`users.timezone`), turned into UTC bounds with
 `zoneinfo` from calendar dates, so DST days are 23 or 25 hours long. Updates count by the server's
 `created_at`, not the phone's clock. Transcripts rejected as not about eating aren't stored and

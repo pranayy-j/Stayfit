@@ -16,7 +16,7 @@ from app.repositories.user_repository import UserRepository
 from app.repositories.voice_update_repository import VoiceUpdateRepository
 from app.services.local_day import local_day
 
-DAILY_UPDATE_LIMIT = 8
+DAILY_UPDATE_LIMIT = 6
 
 
 @dataclass(frozen=True)
