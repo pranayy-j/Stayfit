@@ -18,6 +18,9 @@ class CalorieChartRepository:
         )
         return {food.food_item: food for food in result}
 
+    async def get_all_names(self) -> set[str]:
+        return set(await self.db.scalars(select(CalorieChartItem.food_item)))
+
     async def add_missing(self, rows: Sequence[Mapping[str, object]]) -> None:
         """Insert foods, skipping any name another request inserted first."""
         if not rows:

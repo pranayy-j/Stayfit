@@ -6,8 +6,12 @@
     save (save_voice_update) ─┬─ no food recognized → END
                               └─ accepted → ⏸ pause: the service commits and responds 200
                                             ↓ resumed by a background task
-                                 lookup_foods ─┬─ all in calorie_chart ──────────┐
-                                               └─ new names → estimate_nutrition ─┴→ lookup_units
+                                 lookup_foods ─┬─ all in calorie_chart ─────────────────────┐
+                                               └─ new names → embed_unknown_foods             │
+                          embed_unknown_foods → find_candidates ─┬─ candidates → match_foods  │
+                                                                 └─ none ───┐                 │
+                                  match_foods ─┬─ all matched ──────────────┼─→ embed_food_names
+                                               └─ some not → estimate_nutrition ┘   → lookup_units
                                  lookup_units ─┬─ all phrases known ─────────────┐
                                                └─ new phrases → match_units ──────┴→ lookup_portions
                               lookup_portions ─┬─ nothing to estimate ───────────┐
@@ -22,9 +26,20 @@ parts get defaults: an unclear time is taken as the time of recording, an unclea
 serving. A word Claude doesn't recognize as a food is dropped. If no food is left, the update is
 stored with nothing to log.
 
-lookup_foods finds each food in the calorie chart by its exact name. Claude estimates the
-nutrition of any food that isn't there, and save_food_logs adds it to the chart, so the next time
-that name is said it is found by lookup_foods with no Claude call.
+lookup_foods finds each food in the calorie chart by its exact name. A name that isn't there
+may still be a food the chart has under another name (chapati for roti, kela for banana), so
+that the same food always logs the same nutrition:
+- embed_unknown_foods embeds the name (Voyage) and find_candidates takes the 5 chart foods with
+  the closest names (food_names, pgvector).
+- match_foods asks Claude Haiku whether one is exactly the same food, differing only in language,
+  spelling, singular or plural, or a synonym. If so, save_food_logs adds the name to the chart as
+  a copy of that food: same nutrition, and its portions copied once.
+- Otherwise Claude Sonnet estimates the food's nutrition, with its other names in English and
+  Hindi, singular and plural (estimate_nutrition).
+- embed_food_names embeds the names to keep: an estimated food's own names, and a copied name
+  under the food it was copied from, so later names find that food more easily.
+Either way the name is then in the chart, and the next time it is said lookup_foods finds it with
+no Claude or Voyage call.
 
 The amount is kept exactly as said ("2 badi katori", "168 g") and shown back to the user that
 way. Said in grams, ml or another weight or volume measure, it is used as is. Said in an
@@ -62,16 +77,20 @@ from app.models import CalorieChartItem, EatingTrackerEntry, EverydayUnit, Voice
 from app.repositories.calorie_chart_repository import CalorieChartRepository
 from app.repositories.eating_tracker_repository import EatingTrackerRepository
 from app.repositories.everyday_unit_repository import EverydayUnitRepository
+from app.repositories.food_name_repository import FoodNameRepository
 from app.repositories.food_unit_portion_repository import FoodUnitPortionRepository
 from app.repositories.voice_update_repository import VoiceUpdateRepository
 from app.services import (
     eating_classifier,
+    food_embedder,
     food_extractor,
+    food_matcher,
     nutrition_estimator,
     portion_estimator,
     unit_matcher,
 )
 from app.services.eating_classifier import NotEatingUpdateError
+from app.services.food_names import clean_names
 from app.services.meal_time import Meal, TimeReference, meal_at, resolve_consumed_at
 from app.services.nutrition import consumed_nutrition
 from app.services.nutrition_estimator import FoodNutrition
@@ -88,6 +107,9 @@ EatingStatus = Literal["accepted"]
 
 # The node the run pauses before; the background task resumes from here.
 RESUME_NODE = "lookup_foods"
+
+# How many chart foods with similar names Claude chooses among for a new name.
+CANDIDATES_PER_FOOD = 5
 
 
 @dataclass(frozen=True)
@@ -110,6 +132,15 @@ class FoodItem:
         return None if self.metric_quantity is not None else normalize_alias(self.unit)
 
 
+@dataclass(frozen=True)
+class NewFoodName:
+    """A name to keep in food_names, under the chart food it names."""
+
+    food: str  # the chart food's name
+    name: str
+    embedding: list[float]
+
+
 class VoiceUpdateState(TypedDict):
     # Inputs
     voice_update_id: uuid.UUID
@@ -125,12 +156,22 @@ class VoiceUpdateState(TypedDict):
     # g or ml for each food already in calorie_chart
     known_food_units: NotRequired[dict[str, ChartUnit]]
     unknown_foods: NotRequired[list[str]]
+    query_embeddings: NotRequired[dict[str, list[float]]]
+    # {new name: {chart food with a close name: that food's names}}
+    candidates: NotRequired[dict[str, dict[str, list[str]]]]
+    # g or ml of each candidate food
+    candidate_units: NotRequired[dict[str, ChartUnit]]
+    # {new name: the chart food it is}: added to the chart as a copy of that food
+    copies: NotRequired[dict[str, str]]
     estimates: NotRequired[dict[str, FoodNutrition]]
+    new_food_names: NotRequired[list[NewFoodName]]
     # Unit phrases found in everyday_unit_aliases: {alias: unit}
     known_units: NotRequired[dict[str, UnitInfo]]
     unknown_aliases: NotRequired[list[str]]
     # Every standard unit; read only when there are aliases for Claude to match
     unit_catalog: NotRequired[list[UnitInfo]]
+    # {standard unit name: the other ways it is already said}, read with unit_catalog
+    unit_aliases: NotRequired[dict[str, list[str]]]
     matched_units: NotRequired[dict[str, UnitInfo]]
     # Amount per count unit found in food_unit_portions: {food: {unit name: amount}}
     known_portions: NotRequired[dict[str, dict[str, float]]]
@@ -152,7 +193,17 @@ def _unit_of(state: VoiceUpdateState, alias: str) -> UnitInfo:
 
 def _food_unit_of(state: VoiceUpdateState, food: str) -> ChartUnit:
     known = state.get("known_food_units", {})
-    return known[food] if food in known else state["estimates"][food].metric_unit
+    if food in known:
+        return known[food]
+    copies = state.get("copies", {})
+    if food in copies:
+        return state["candidate_units"][copies[food]]
+    return state["estimates"][food].metric_unit
+
+
+def _unmatched_foods(state: VoiceUpdateState) -> list[str]:
+    copies = state.get("copies", {})
+    return [food for food in state["unknown_foods"] if food not in copies]
 
 
 def _everyday_items(state: VoiceUpdateState) -> list[FoodItem]:
@@ -240,17 +291,72 @@ async def lookup_foods(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateCont
 
 
 def route_after_lookup_foods(state: VoiceUpdateState) -> str:
-    return "estimate_nutrition" if state["unknown_foods"] else "lookup_units"
+    return "embed_unknown_foods" if state["unknown_foods"] else "lookup_units"
+
+
+async def embed_unknown_foods(state: VoiceUpdateState) -> dict:
+    names = state["unknown_foods"]
+    embeddings = await food_embedder.embed_queries(names)
+    return {"query_embeddings": dict(zip(names, embeddings, strict=True))}
+
+
+async def find_candidates(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateContext]) -> dict:
+    db = runtime.context.db
+    repo = FoodNameRepository(db)
+    nearest = {
+        name: await repo.nearest_foods(embedding, CANDIDATES_PER_FOOD)
+        for name, embedding in state["query_embeddings"].items()
+    }
+    foods = {food.id: food for found in nearest.values() for food in found}
+    names = await repo.names_of(foods.keys())
+    candidates = {
+        name: {food.food_item: names.get(food.id, [food.food_item]) for food in found}
+        for name, found in nearest.items()
+        if found
+    }
+    units = {food.food_item: food.metric_unit_name for food in foods.values()}
+    # End the read-only transaction so no DB connection is held during the AI calls.
+    await db.rollback()
+    return {"candidates": candidates, "candidate_units": units}
+
+
+def route_after_find_candidates(state: VoiceUpdateState) -> str:
+    return "match_foods" if state["candidates"] else "estimate_nutrition"
+
+
+async def match_foods(state: VoiceUpdateState) -> dict:
+    matches = await food_matcher.match_foods(state["candidates"])
+    return {"copies": {name: match for name, match in matches.items() if match is not None}}
+
+
+def route_after_match_foods(state: VoiceUpdateState) -> str:
+    return "estimate_nutrition" if _unmatched_foods(state) else "embed_food_names"
 
 
 async def estimate_nutrition(state: VoiceUpdateState) -> dict:
-    return {"estimates": await nutrition_estimator.estimate_nutrition(state["unknown_foods"])}
+    return {"estimates": await nutrition_estimator.estimate_nutrition(_unmatched_foods(state))}
+
+
+async def embed_food_names(state: VoiceUpdateState) -> dict:
+    # An estimated food's own names, and a copied name under the food it was copied from.
+    to_keep = [
+        (food, name)
+        for food, estimate in state.get("estimates", {}).items()
+        for name in clean_names(food, estimate.other_names)
+    ] + [(original, name) for name, original in state.get("copies", {}).items()]
+    embeddings = await food_embedder.embed_names([name for _, name in to_keep])
+    return {
+        "new_food_names": [
+            NewFoodName(food, name, embedding)
+            for (food, name), embedding in zip(to_keep, embeddings, strict=True)
+        ]
+    }
 
 
 async def lookup_units(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateContext]) -> dict:
     aliases = {item.alias for item in _everyday_items(state)}
     if not aliases:
-        return {"known_units": {}, "unknown_aliases": [], "unit_catalog": []}
+        return {"known_units": {}, "unknown_aliases": [], "unit_catalog": [], "unit_aliases": {}}
     db = runtime.context.db
     units = EverydayUnitRepository(db)
     known = {
@@ -258,9 +364,15 @@ async def lookup_units(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateCont
     }
     unknown = sorted(aliases - known.keys())
     catalog = [UnitInfo.of(unit) for unit in await units.get_all()] if unknown else []
+    unit_aliases = await units.get_aliases_by_unit() if unknown else {}
     # End the read-only transaction so no DB connection is held during the AI calls.
     await db.rollback()
-    return {"known_units": known, "unknown_aliases": unknown, "unit_catalog": catalog}
+    return {
+        "known_units": known,
+        "unknown_aliases": unknown,
+        "unit_catalog": catalog,
+        "unit_aliases": unit_aliases,
+    }
 
 
 def route_after_lookup_units(state: VoiceUpdateState) -> str:
@@ -268,11 +380,15 @@ def route_after_lookup_units(state: VoiceUpdateState) -> str:
 
 
 async def match_units(state: VoiceUpdateState) -> dict:
-    matched = await unit_matcher.match_units(state["unknown_aliases"], state["unit_catalog"])
+    matched = await unit_matcher.match_units(
+        state["unknown_aliases"], state["unit_catalog"], state["unit_aliases"]
+    )
     return {"matched_units": matched}
 
 
 async def lookup_portions(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateContext]) -> dict:
+    # A food being copied has its original's portions: look those up.
+    source = state.get("copies", {})
     counted: set[tuple[str, str]] = set()
     plates: set[tuple[str, str]] = set()
     for item in _everyday_items(state):
@@ -284,11 +400,15 @@ async def lookup_portions(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateC
     known: dict[str, dict[str, float]] = {}
     if counted:
         db = runtime.context.db
-        amounts = await FoodUnitPortionRepository(db).get_amounts(counted)
+        amounts = await FoodUnitPortionRepository(db).get_amounts(
+            {(source.get(food, food), unit) for food, unit in counted}
+        )
         # End the read-only transaction so no DB connection is held during the AI calls.
         await db.rollback()
-        for (food, unit), amount in amounts.items():
-            known.setdefault(food, {})[unit] = amount
+        for food, unit in counted:
+            amount = amounts.get((source.get(food, food), unit))
+            if amount is not None:
+                known.setdefault(food, {})[unit] = amount
     missing = {(f, u) for f, u in counted if u not in known.get(f, {})} | plates
     questions = [(food, _food_unit_of(state, food), unit) for food, unit in sorted(missing)]
     return {"known_portions": known, "portion_questions": questions}
@@ -373,18 +493,49 @@ def _metric_amount_of(
     return round(item.quantity * per_unit, 2), food.metric_unit_name
 
 
+async def _save_new_foods(db: AsyncSession, state: VoiceUpdateState) -> dict[str, CalorieChartItem]:
+    """Store estimated foods, copies and their names; return every food the items name, and
+    every food copied from, by name."""
+    chart = CalorieChartRepository(db)
+    await chart.add_missing([food.chart_values() for food in state.get("estimates", {}).values()])
+    copies = state.get("copies", {})
+    originals = await chart.get_by_names(set(copies.values()))
+    await chart.add_missing(
+        [
+            {
+                "food_item": name,
+                "copied_from_id": originals[original].id,
+                "metric_unit_name": originals[original].metric_unit_name,
+                "calories_per_100": originals[original].calories_per_100,
+                "protein_g_per_100": originals[original].protein_g_per_100,
+                "carbs_g_per_100": originals[original].carbs_g_per_100,
+                "fats_g_per_100": originals[original].fats_g_per_100,
+                "fibre_g_per_100": originals[original].fibre_g_per_100,
+            }
+            for name, original in copies.items()
+        ]
+    )
+    foods = {
+        **originals,
+        **await chart.get_by_names({i.canonical_name for i in state["food_items"]}),
+    }
+    portions = FoodUnitPortionRepository(db)
+    for name, original in copies.items():
+        await portions.copy_all(originals[original].id, foods[name].id)
+    await FoodNameRepository(db).add_missing(
+        [
+            {"food_item_id": foods[n.food].id, "name": n.name, "embedding": n.embedding}
+            for n in state.get("new_food_names", [])
+        ]
+    )
+    return foods
+
+
 async def save_food_logs(state: VoiceUpdateState, runtime: Runtime[VoiceUpdateContext]) -> dict:
     # Stages rows only; the caller owns the transaction and commits.
     db = runtime.context.db
-    chart = CalorieChartRepository(db)
-    await chart.add_missing(
-        [
-            {**food.model_dump(exclude={"metric_unit"}), "metric_unit_name": food.metric_unit}
-            for food in state.get("estimates", {}).values()
-        ]
-    )
     items = state["food_items"]
-    foods = await chart.get_by_names({i.canonical_name for i in items})
+    foods = await _save_new_foods(db, state)
     units = await _save_new_units(db, state)
     await _save_new_portions(db, state, foods, units)
     entries = []
@@ -426,7 +577,11 @@ def build_voice_update_graph():
     graph.add_node(extract_food_items)
     graph.add_node(save_voice_update)
     graph.add_node(lookup_foods)
+    graph.add_node(embed_unknown_foods)
+    graph.add_node(find_candidates)
+    graph.add_node(match_foods)
     graph.add_node(estimate_nutrition)
+    graph.add_node(embed_food_names)
     graph.add_node(lookup_units)
     graph.add_node(match_units)
     graph.add_node(lookup_portions)
@@ -443,9 +598,17 @@ def build_voice_update_graph():
     graph.add_edge("extract_food_items", "save_voice_update")
     graph.add_conditional_edges("save_voice_update", route_after_save, [RESUME_NODE, END])
     graph.add_conditional_edges(
-        "lookup_foods", route_after_lookup_foods, ["estimate_nutrition", "lookup_units"]
+        "lookup_foods", route_after_lookup_foods, ["embed_unknown_foods", "lookup_units"]
     )
-    graph.add_edge("estimate_nutrition", "lookup_units")
+    graph.add_edge("embed_unknown_foods", "find_candidates")
+    graph.add_conditional_edges(
+        "find_candidates", route_after_find_candidates, ["match_foods", "estimate_nutrition"]
+    )
+    graph.add_conditional_edges(
+        "match_foods", route_after_match_foods, ["estimate_nutrition", "embed_food_names"]
+    )
+    graph.add_edge("estimate_nutrition", "embed_food_names")
+    graph.add_edge("embed_food_names", "lookup_units")
     graph.add_conditional_edges(
         "lookup_units", route_after_lookup_units, ["match_units", "lookup_portions"]
     )
@@ -458,7 +621,8 @@ def build_voice_update_graph():
     # Only our own state types may be loaded back from a checkpoint.
     serde = JsonPlusSerializer(
         allowed_msgpack_modules=[
-            (t.__module__, t.__name__) for t in (FoodItem, Meal, FoodNutrition, UnitInfo)
+            (t.__module__, t.__name__)
+            for t in (FoodItem, Meal, FoodNutrition, UnitInfo, NewFoodName)
         ]
     )
     return graph.compile(checkpointer=InMemorySaver(serde=serde), interrupt_before=[RESUME_NODE])

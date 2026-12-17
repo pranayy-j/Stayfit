@@ -85,6 +85,12 @@ was consumed.
 
 Items
 - Each food or drink is its own item. "kheer ke sath do rotia aur dal" gives kheer, roti and dal.
+- A common combined dish said as one name with one amount is one item: "ek plate rajma chawal" \
+gives 1 plate rajma chawal; likewise chole bhature, pav bhaji, dal chawal. Split when the foods \
+are joined by "aur", "ke sath" or "with", or each has its own amount: "ek katori rajma aur do \
+katori chawal" gives rajma 1 katori and chawal 2 katori. Foods listed one after another that \
+are not one known dish are separate items even with no joining word: "maine kheer roti papad \
+khaya" gives kheer, roti and papad.
 - A named variety is kept. "dal makhani" stays dal makhani, and plain "dal" stays dal.
 - canonical_name is the name in lowercase and singular: "Rotia" -> roti, "Boiled Eggs" -> \
 boiled egg. Change nothing else: do not translate, correct or swap in a synonym ("chapati" \

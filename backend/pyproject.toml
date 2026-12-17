@@ -17,6 +17,7 @@ dependencies = [
     "langgraph>=1.2.16",
     "langchain-anthropic>=1.7.6",
     "pgvector>=0.5.1",
+    "voyageai>=0.6.1",
 ]
 
 [dependency-groups]

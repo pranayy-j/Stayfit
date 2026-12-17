@@ -9,11 +9,16 @@ from app.controllers import admin, auth, food_log, health, usage, voice_update
 from app.db import async_engine
 from app.services import (
     eating_classifier,
+    food_embedder,
     food_extractor,
+    food_matcher,
     nutrition_estimator,
     portion_estimator,
     unit_matcher,
 )
+from app.tracing import configure_tracing
+
+configure_tracing(settings)
 
 
 @asynccontextmanager
@@ -21,6 +26,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
     await eating_classifier.close_client()
     await food_extractor.close_client()
+    await food_matcher.close_client()
+    await food_embedder.close_client()
     await nutrition_estimator.close_client()
     await unit_matcher.close_client()
     await portion_estimator.close_client()

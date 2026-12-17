@@ -1,7 +1,7 @@
 """Match a unit phrase nobody has said before to a standard everyday unit, with Claude."""
 
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Literal
 
 from anthropic import APIError
@@ -15,7 +15,9 @@ from app.services.portions import UnitInfo
 
 logger = logging.getLogger(__name__)
 
-MODEL = "claude-sonnet-5-5"
+# Haiku: a narrow choice among about 15 standard units, like the food matcher. Rarely called,
+# since every match is kept as an alias.
+MODEL = "claude-haiku-5-5"
 EFFORT = "medium"
 TIMEOUT_SECONDS = 60.0
 MAX_TOKENS = 16_000
@@ -52,7 +54,8 @@ SYSTEM_PROMPT = """You match the way a person said an everyday food unit to a st
 for a global food-tracking app. Users speak Hindi, English or Hinglish, so a phrase may be in \
 any of these, in Latin script ("badi katori", "chammach", "big bowl").
 
-You get the standard units, each with its kind and amounts, and a list of unit phrases as said.
+You get the standard units, each with its kind, its amounts and the other ways people already \
+say it, and a list of unit phrases as said.
 
 For each phrase
 - If it means one of the standard units, return that unit's name exactly. Words for the same \
@@ -61,6 +64,9 @@ glass), and so are plurals and spelling variants.
 - A size word picks the size: bada, badi, big and large mean the large size; chhota, chhoti \
 and small mean the small size. "badi katori" is large katori, never katori. With no size word \
 it is the regular size.
+- Never define a new unit that means the same as a standard unit or one of its other names: \
+"chote chammach" is teaspoon (said as chhota chammach), "bada chamach" is tablespoon (said as \
+bada chammach), "bowl bhar" (a bowlful) is katori.
 - Only if no standard unit means the same, define a new_unit and return its name as unit_name. \
 Name it in lowercase, singular English, size word first ("large mug").
   - utensil: a container or measure that holds about the same amount whatever is in it \
@@ -94,11 +100,10 @@ def _get_matcher() -> Runnable:
             timeout=TIMEOUT_SECONDS,
             # Retries 429/5xx/connection errors with backoff (Anthropic SDK default is 2).
             max_retries=2,
-            # On a safety decline, the API re-runs the request on a fallback model it picks.
-            betas=["server-side-fallback-2026-07-01"],
-            model_kwargs={"fallbacks": "default"},
+            # No server-side refusal fallback: Haiku 5.5 doesn't support one. A refusal leaves
+            # no parsed output, which match_units raises as UnitMatchError.
         )
-        # json_schema = native structured outputs; Sonnet 5.5 rejects forced tool_choice.
+        # json_schema = native structured outputs: the reply is validated against the schema.
         _matcher = _model.with_structured_output(
             AliasMatches, method="json_schema", include_raw=True
         )
@@ -112,11 +117,13 @@ async def close_client() -> None:
     _model = _matcher = None
 
 
-def _describe(unit: UnitInfo) -> str:
+def _describe(unit: UnitInfo, other_names: Sequence[str]) -> str:
     if unit.kind == "utensil":
-        amounts = f"{unit.ml_per_unit:g} ml liquid, {unit.grams_per_unit:g} g solid"
-        return f"- {unit.name} (utensil: {amounts})"
-    return f"- {unit.name} ({unit.kind})"
+        kind = f"utensil: {unit.ml_per_unit:g} ml liquid, {unit.grams_per_unit:g} g solid"
+    else:
+        kind = unit.kind
+    also = f"; also said as: {', '.join(other_names)}" if other_names else ""
+    return f"- {unit.name} ({kind}{also})"
 
 
 def _resolve(match: AliasMatch, catalog: dict[str, UnitInfo]) -> UnitInfo:
@@ -138,12 +145,18 @@ def _resolve(match: AliasMatch, catalog: dict[str, UnitInfo]) -> UnitInfo:
     )
 
 
-async def match_units(aliases: Collection[str], catalog: Sequence[UnitInfo]) -> dict[str, UnitInfo]:
+async def match_units(
+    aliases: Collection[str],
+    catalog: Sequence[UnitInfo],
+    known_aliases: Mapping[str, Sequence[str]],
+) -> dict[str, UnitInfo]:
     """Match each alias to a unit in `catalog` or a new one, keyed by alias.
+
+    known_aliases: {unit name: the other ways it is already said}, shown with each unit.
 
     Raises UnitMatchError, also when Claude leaves out any alias.
     """
-    units = "\n".join(_describe(u) for u in catalog)
+    units = "\n".join(_describe(u, known_aliases.get(u.name, [])) for u in catalog)
     phrases = "\n".join(f"- {alias}" for alias in aliases)
     messages = [
         SystemMessage(

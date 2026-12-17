@@ -1,7 +1,7 @@
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import Uuid, literal, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,3 +33,18 @@ class FoodUnitPortionRepository:
                 ),
                 list(rows),
             )
+
+    async def copy_all(self, source_id: uuid.UUID, target_id: uuid.UUID) -> None:
+        """Give `target_id` every portion `source_id` has, skipping any it already has."""
+        await self.db.execute(
+            insert(FoodUnitPortion)
+            .from_select(
+                ["food_item_id", "unit_id", "amount_per_unit"],
+                select(
+                    literal(target_id, type_=Uuid),
+                    FoodUnitPortion.unit_id,
+                    FoodUnitPortion.amount_per_unit,
+                ).where(FoodUnitPortion.food_item_id == source_id),
+            )
+            .on_conflict_do_nothing(index_elements=["food_item_id", "unit_id"])
+        )

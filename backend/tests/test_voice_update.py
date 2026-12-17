@@ -13,6 +13,7 @@ from app.models import (
     EatingTrackerEntry,
     EverydayUnit,
     EverydayUnitAlias,
+    FoodName,
     FoodUnitPortion,
     User,
     VoiceUpdate,
@@ -20,12 +21,15 @@ from app.models import (
 from app.schemas.voice_update import MAX_TRANSCRIPT_CHARS, NOT_EATING_UPDATE_DETAIL
 from app.services import (
     eating_classifier,
+    food_embedder,
     food_extractor,
+    food_matcher,
     nutrition_estimator,
     portion_estimator,
     unit_matcher,
 )
 from app.services.eating_classifier import ClassificationError
+from app.services.food_embedder import EmbeddingError
 from app.services.food_extractor import ExtractedFoodItem, ExtractionError
 from app.services.meal_time import Meal, TimeReference
 from app.services.nutrition_estimator import FoodNutrition, NutritionEstimationError
@@ -90,15 +94,21 @@ def claude_items(monkeypatch: pytest.MonkeyPatch) -> list[ExtractedFoodItem]:
     return items
 
 
+# Other names the nutrition stub gives a food.
+OTHER_NAMES = {"roti": ["rotis", "chapati", "phulka"], "banana": ["bananas", "kela"]}
+
+
 def nutrition(name: str, kcal: float = 100.0, metric_unit: str = "g") -> FoodNutrition:
     return FoodNutrition(
         food_item=name,
+        other_names=OTHER_NAMES.get(name, []),
         metric_unit=metric_unit,
         calories_per_100=kcal,
         protein_g_per_100=5,
         carbs_g_per_100=10,
         fats_g_per_100=2,
         fibre_g_per_100=1,
+        alcohol_g_per_100=0,
     )
 
 
@@ -119,12 +129,62 @@ def estimator_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     return calls
 
 
+# Names in one group get the same embedding; any other name gets one of its own.
+SAME_MEANING = [{"roti", "rotis", "chapati", "phulka", "fulka"}, {"banana", "bananas", "kela"}]
+
+
+def fake_embedding(name: str) -> list[float]:
+    group = next((i for i, g in enumerate(SAME_MEANING) if name in g), None)
+    vector = [0.0] * 1024
+    vector[group if group is not None else 10 + sum(map(ord, name)) % 1000] = 1.0
+    return vector
+
+
+@pytest.fixture(autouse=True)
+def embed_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str]]]:
+    """Stub Voyage; returns ("query" or "names", texts) per call."""
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake(kind: str):
+        async def embed(names: list[str]) -> list[list[float]]:
+            calls.append((kind, list(names)))
+            return [fake_embedding(n) for n in names]
+
+        return embed
+
+    monkeypatch.setattr(food_embedder, "embed_queries", fake("query"))
+    monkeypatch.setattr(food_embedder, "embed_names", fake("names"))
+    return calls
+
+
+@pytest.fixture(autouse=True)
+def food_match(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Stub Haiku: a new name matches the first candidate in its SAME_MEANING group.
+
+    ["calls"] records the candidates it was given; set ["never"] to answer no match.
+    """
+    holder: dict = {"calls": [], "never": False}
+
+    async def fake(candidates: dict[str, dict[str, list[str]]]) -> dict[str, str | None]:
+        holder["calls"].append(candidates)
+        same = lambda a, b: any(a in g and b in g for g in SAME_MEANING)  # noqa: E731
+        return {
+            name: None if holder["never"] else next((c for c in options if same(name, c)), None)
+            for name, options in candidates.items()
+        }
+
+    monkeypatch.setattr(food_matcher, "match_foods", fake)
+    return holder
+
+
 @pytest.fixture(autouse=True)
 def matcher(monkeypatch: pytest.MonkeyPatch) -> dict:
     """Stub the unit matcher. Put {alias: UnitInfo} in ["answers"]; ["calls"] records requests."""
     holder: dict = {"answers": {}, "calls": []}
 
-    async def fake(aliases: list[str], catalog: list[UnitInfo]) -> dict[str, UnitInfo]:
+    async def fake(
+        aliases: list[str], catalog: list[UnitInfo], known: dict[str, list[str]]
+    ) -> dict[str, UnitInfo]:
         holder["calls"].append(list(aliases))
         if any(a not in holder["answers"] for a in aliases):
             raise UnitMatchError("no stubbed answer")
@@ -431,8 +491,7 @@ def test_known_food_skips_the_estimate(jev_probability: dict, estimator_calls: l
     with SessionLocal() as db:
         db.add(
             CalorieChartItem(
-                **nutrition("dal", kcal=120).model_dump(exclude={"metric_unit"}),
-                metric_unit_name="g",
+                **nutrition("dal", kcal=120).chart_values(),
             )
         )
         db.commit()
@@ -450,8 +509,7 @@ def test_only_unknown_foods_are_estimated(
     with SessionLocal() as db:
         db.add(
             CalorieChartItem(
-                **nutrition("dal").model_dump(exclude={"metric_unit"}),
-                metric_unit_name="g",
+                **nutrition("dal").chart_values(),
             )
         )
         db.commit()
@@ -527,28 +585,146 @@ def test_not_eating_has_no_food_logging(jev_probability: dict, estimator_calls: 
     assert not any(checkpoints for thread in storage.values() for checkpoints in thread.values())
 
 
-# --- Foods are found by exact chart name only ------------------------------------------
+# --- Foods found by meaning: embeddings, then Haiku ------------------------------------
 
 
-def test_another_name_for_a_chart_food_is_a_new_food(
-    jev_probability: dict, claude_items: list, estimator_calls: list
-) -> None:
-    # No matching by meaning: "kela" is estimated even though banana is in the chart.
+def food_names() -> dict[str, set[str]]:
     with SessionLocal() as db:
-        db.add(
-            CalorieChartItem(
-                **nutrition("banana").model_dump(exclude={"metric_unit"}), metric_unit_name="g"
+        rows = db.execute(
+            select(CalorieChartItem.food_item, FoodName.name).join(
+                CalorieChartItem, CalorieChartItem.id == FoodName.food_item_id
             )
         )
-        db.commit()
-    claude_items[:] = [dal("kela")]
+        names: dict[str, set[str]] = {}
+        for food, name in rows:
+            names.setdefault(food, set()).add(name)
+        return names
+
+
+def second_user_headers() -> dict[str, str]:
+    """Another post from the user of the first logged entry."""
+    return {"Authorization": f"Bearer {create_access_token(tracker_rows()[0].user_id)}"}
+
+
+def test_new_food_keeps_its_names_with_embeddings(
+    jev_probability: dict, claude_items: list, embed_calls: list, food_match: dict
+) -> None:
+    claude_items[:] = [dal("roti")]
+    post_eating()
+
+    # Chart empty: no candidates, so Haiku isn't asked.
+    assert food_match["calls"] == []
+    assert embed_calls == [("query", ["roti"]), ("names", ["roti", "rotis", "chapati", "phulka"])]
+    assert food_names() == {"roti": {"roti", "rotis", "chapati", "phulka"}}
+    with SessionLocal() as db:
+        stored = db.scalar(select(FoodName).where(FoodName.name == "phulka"))
+    assert list(stored.embedding) == fake_embedding("phulka")
+
+
+def test_another_name_for_a_chart_food_copies_its_nutrition(
+    jev_probability: dict,
+    claude_items: list,
+    estimator_calls: list,
+    embed_calls: list,
+    food_match: dict,
+) -> None:
+    claude_items[:] = [dal("roti")]
+    post_eating()
+    embed_calls.clear()
+
+    # "fulka" isn't among roti's names, but its embedding is closest to them.
+    claude_items[:] = [dal("fulka")]
+    body = post_eating(headers=second_user_headers())
+
+    assert estimator_calls == [["roti"]]
+    [candidates] = food_match["calls"]
+    assert list(candidates) == ["fulka"]
+    assert list(candidates["fulka"])[0] == "roti"
+    assert set(candidates["fulka"]["roti"]) == {"roti", "rotis", "chapati", "phulka"}
+    chart = chart_rows()
+    roti, fulka = chart["roti"], chart["fulka"]
+    assert fulka.copied_from_id == roti.id
+    assert (fulka.calories_per_100, fulka.protein_g_per_100, fulka.metric_unit_name) == (
+        roti.calories_per_100,
+        roti.protein_g_per_100,
+        roti.metric_unit_name,
+    )
+    # The new name is kept under roti, to help later names find it.
+    assert embed_calls == [("query", ["fulka"]), ("names", ["fulka"])]
+    assert food_names() == {"roti": {"roti", "rotis", "chapati", "phulka", "fulka"}}
+    [_, row] = tracker_rows()
+    assert row.food_item_id == fulka.id
+    assert row.calories == 120
+    assert logging_status(body["id"]) == "done"
+
+
+def test_copied_food_found_by_exact_name_next_time(
+    jev_probability: dict, claude_items: list, embed_calls: list, food_match: dict
+) -> None:
+    claude_items[:] = [dal("roti")]
+    post_eating()
+    claude_items[:] = [dal("kela"), dal("fulka")]
+    post_eating(headers=second_user_headers())
+    embed_calls.clear()
+    food_match["calls"].clear()
+
+    post_eating(headers=second_user_headers())
+
+    assert embed_calls == [] and food_match["calls"] == []
+
+
+def test_copy_takes_the_original_portions(
+    jev_probability: dict, claude_items: list, portion_calls: list
+) -> None:
+    claude_items[:] = [said(dal("roti"), 2, "piece")]
+    post_eating()
+    claude_items[:] = [said(dal("chapati"), 3, "piece")]
+    post_eating(headers=second_user_headers())
+
+    # roti's 30 g a piece was estimated once; chapati got it copied.
+    assert portion_calls == [[("roti", "g", "piece")]]
+    assert portion_rows() == {("roti", "piece"): 30, ("chapati", "piece"): 30}
+    assert [r.metric_quantity for r in tracker_rows()] == [60, 90]
+
+
+def test_no_match_is_estimated_as_a_new_food(
+    jev_probability: dict, claude_items: list, estimator_calls: list, food_match: dict
+) -> None:
+    claude_items[:] = [dal("roti")]
+    post_eating()
+    food_match["never"] = True
+    claude_items[:] = [dal("chapati")]
+    post_eating(headers=second_user_headers())
+
+    assert len(food_match["calls"]) == 1
+    assert estimator_calls == [["roti"], ["chapati"]]
+    assert chart_rows()["chapati"].copied_from_id is None
+
+
+def test_known_matched_and_new_foods_in_one_update(
+    jev_probability: dict, claude_items: list, estimator_calls: list
+) -> None:
+    claude_items[:] = [dal("roti")]
+    post_eating()
+    claude_items[:] = [dal("roti"), dal("phulka"), dal("poha")]
+    post_eating(headers=second_user_headers())
+
+    assert estimator_calls == [["roti"], ["poha"]]
+    assert chart_rows()["phulka"].copied_from_id == chart_rows()["roti"].id
+    assert {r.food_name_as_said for r in tracker_rows()} == {"roti", "phulka", "poha"}
+
+
+def test_embedding_failure_marks_failed(
+    jev_probability: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(_: list[str]) -> list:
+        raise EmbeddingError("boom")
+
+    monkeypatch.setattr(food_embedder, "embed_queries", fail)
     body = post_eating()
 
-    assert estimator_calls == [["kela"]]
-    assert set(chart_rows()) == {"banana", "kela"}
-    [row] = tracker_rows()
-    assert row.food_item_id == chart_rows()["kela"].id
-    assert logging_status(body["id"]) == "done"
+    assert logging_status(body["id"]) == "failed"
+    assert tracker_rows() == [] and chart_rows() == {}
 
 
 # --- Amounts: as said, from the unit tables ----------------------------------------------

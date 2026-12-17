@@ -14,6 +14,8 @@ os.environ["DATABASE_URL_UNPOOLED"] = TEST_DATABASE_URL
 # Auth settings the tests rely on, independent of any local .env.
 os.environ["CORS_ORIGINS"] = '["http://localhost:8081"]'
 os.environ["COOKIE_SECURE"] = "true"
+# Tests never send traces to LangSmith, whatever .env says.
+os.environ["LANGSMITH_TRACING"] = "false"
 
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
@@ -56,7 +58,7 @@ def _reset_tables() -> None:
         conn.execute(
             text(
                 "TRUNCATE users, voice_updates, auth_sessions, eating_tracker, calorie_chart, "
-                "everyday_units, everyday_unit_aliases, food_unit_portions"
+                "everyday_units, everyday_unit_aliases, food_unit_portions, food_names"
             )
         )
         ids = {name: uuid.uuid4() for name in UNIT_SEEDS.UNITS}
