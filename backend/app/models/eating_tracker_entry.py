@@ -51,9 +51,14 @@ class EatingTrackerEntry(Base):
     )
     # The name exactly as the user said it, e.g. "rotia".
     food_name_as_said: Mapped[str] = mapped_column(String(128))
-    # The everyday unit the user said ("bowl"), which may differ from the chart's.
-    everyday_quantity: Mapped[float] = mapped_column(Numeric(10, 2, asdecimal=False))
-    everyday_unit: Mapped[str] = mapped_column(String(32))
+    # The amount exactly as the user said it, shown back to them: 2 "badi katori", 168 "g".
+    quantity: Mapped[float] = mapped_column(Numeric(10, 2, asdecimal=False))
+    unit: Mapped[str] = mapped_column(String(64))
+    # The standard everyday unit it resolved to; null when said in grams, ml or similar.
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("everyday_units.id", ondelete="SET NULL")
+    )
+    # The amount in g or ml that the nutrition is computed from.
     metric_quantity: Mapped[float] = mapped_column(Numeric(10, 2, asdecimal=False))
     metric_unit: Mapped[str] = mapped_column(String(2))
     # True when no amount was said and one serving was assumed.

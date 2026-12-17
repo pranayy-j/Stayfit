@@ -14,13 +14,16 @@ from app.services.meal_time import TimeReference
 
 logger = logging.getLogger(__name__)
 
-# Haiku: structured extraction on the request path, on every eating update, so speed and
-# price matter most here. Nutrition estimates stay on Sonnet (see nutrition_estimator).
-MODEL = "claude-haiku-5-5"
-# Set explicitly: medium is Haiku 5.5's default today, but defaults differ across models.
+# Sonnet: amounts and units must be read precisely ("badi katori", "dedh roti"), so accuracy
+# matters more here than the speed and price Haiku would give.
+MODEL = "claude-sonnet-5-5"
 EFFORT = "medium"
 TIMEOUT_SECONDS = 60.0
 MAX_TOKENS = 16_000
+
+
+# Weight and volume measures a user may say; app.services.portions converts them to g or ml.
+MetricUnit = Literal["mg", "g", "kg", "ml", "l", "oz", "lb", "fl oz"]
 
 
 class ExtractedFoodItem(BaseModel):
@@ -30,12 +33,18 @@ class ExtractedFoodItem(BaseModel):
     canonical_name: str = Field(
         description="The same name in lowercase and singular, with no other change."
     )
-    everyday_quantity: float = Field(description="Amount in an everyday unit, e.g. 2 for 2 roti.")
-    everyday_unit: str = Field(
-        description="Everyday unit: piece, katori, bowl, plate, glass, cup, spoon, scoop, slice..."
+    quantity: float = Field(
+        gt=0, description="The amount as said, as a number: 2 for 'do roti', 0.5 for 'aadhi'."
     )
-    metric_quantity: float = Field(description="The same amount in grams or litres.")
-    metric_unit: Literal["g", "l"] = Field(description="g for solids, l for liquids.")
+    unit: str = Field(
+        description=(
+            "The unit exactly as said, lowercase, with any size word: 'badi katori', "
+            "'chammach', 'glass', 'g', 'kg'. piece for a bare count."
+        )
+    )
+    metric_unit: MetricUnit | None = Field(
+        description="The unit's code when it is a weight or volume measure; null otherwise."
+    )
     quantity_is_default: bool = Field(
         description="True when no quantity was said and one natural serving was assumed."
     )
@@ -85,17 +94,18 @@ stays chapati).
 return no items.
 
 Quantity
-- Quantity can be said in metric units or in everyday units like bowl, spoon, glass, scoop, \
-katori, piece, plate. Always return both: the everyday amount and unit, and the same amount in \
-grams (solids) or litres (liquids).
-- Convert using the food itself: 1 scoop of whey protein weighs differently than 1 scoop of ice \
-cream; 1 katori of dal differs from 1 katori of rice.
-- Pounds and ounces are converted to grams; fluid ounces to litres.
-- If the amount is given in metric, still give the closest everyday unit (e.g. 200 g cooked rice \
-is about 1 katori).
-- If no quantity is said, assume 1 natural serving of that food and set quantity_is_default. \
-"had egg" is 1 piece of egg with its weight in grams. "subah dal khai thi" is 1 katori of dal \
-with the weight of one katori of dal.
+- Report the amount exactly as said: quantity is the number and unit is the unit word as said, \
+in lowercase. Never convert between units and never estimate grams.
+- A size word stays part of the unit: "ek badi katori dal" is quantity 1, unit "badi katori"; \
+"2 chhote glass lassi" is quantity 2, unit "chhote glass".
+- Number words become numbers: ek 1, do 2, teen 3, aadha or half 0.5, dedh 1.5, dhai 2.5, \
+sawa 1.25, paune 0.75 of the next whole number.
+- A count with no unit word ("do rotia", "3 eggs") has unit piece.
+- metric_unit: when the unit is a weight or volume measure (grams, gm, kilo, ml, litre, ounces, \
+pounds, fluid ounces), its code (g, kg, ml, l, oz, lb, fl oz, mg). Null for every other unit.
+- If no quantity is said, assume quantity 1 of the one everyday unit that makes most sense for \
+that food and set quantity_is_default: "had egg" is 1 piece, "subah dal khai thi" is 1 katori, \
+"chai pi" is 1 cup.
 
 Time
 Do not compute dates or times. Report only what was said, per item, in the time fields:
@@ -135,10 +145,11 @@ def _get_extractor() -> Runnable:
             timeout=TIMEOUT_SECONDS,
             # Retries 429/5xx/connection errors with backoff (Anthropic SDK default is 2).
             max_retries=2,
-            # No server-side refusal fallback: Haiku 5.5 doesn't support one. A refusal leaves
-            # no parsed output, which extract_food_items raises as ExtractionError.
+            # On a safety decline, the API re-runs the request on a fallback model it picks.
+            betas=["server-side-fallback-2026-07-01"],
+            model_kwargs={"fallbacks": "default"},
         )
-        # json_schema = native structured outputs: the reply is validated against the schema.
+        # json_schema = native structured outputs; Sonnet 5.5 rejects forced tool_choice.
         _extractor = _model.with_structured_output(
             FoodExtraction, method="json_schema", include_raw=True
         )

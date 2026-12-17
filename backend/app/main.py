@@ -7,7 +7,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.controllers import admin, auth, food_log, health, usage, voice_update
 from app.db import async_engine
-from app.services import eating_classifier, food_extractor, nutrition_estimator
+from app.services import (
+    eating_classifier,
+    food_extractor,
+    nutrition_estimator,
+    portion_estimator,
+    unit_matcher,
+)
 
 
 @asynccontextmanager
@@ -16,6 +22,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await eating_classifier.close_client()
     await food_extractor.close_client()
     await nutrition_estimator.close_client()
+    await unit_matcher.close_client()
+    await portion_estimator.close_client()
     await async_engine.dispose()
 
 

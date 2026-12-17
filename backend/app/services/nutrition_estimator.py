@@ -1,7 +1,7 @@
 """Estimate nutrition for foods not yet in the calorie chart, with Claude."""
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection
 from typing import Literal
 
 from anthropic import APIError
@@ -26,12 +26,6 @@ class FoodNutrition(BaseModel):
     food_item: str = Field(description="The food name exactly as given.")
     metric_unit: Literal["g", "ml"] = Field(
         description="ml for drinks and other foods measured by volume, g for everything else."
-    )
-    everyday_unit_name: str = Field(
-        description="The usual everyday unit: piece, katori, bowl, plate, glass, cup, spoon..."
-    )
-    grams_per_everyday_unit: float = Field(
-        gt=0, description="Grams (or ml) of this food in one everyday unit."
     )
     calories_per_100: float = Field(ge=0, description="kcal per 100 g or 100 ml.")
     protein_g_per_100: float = Field(ge=0, description="Protein in grams per 100 g or 100 ml.")
@@ -60,10 +54,6 @@ soup); g for everything else, including dal, curries, rice and pasta.
 - Nutrition per 100 g or per 100 ml of the food as eaten: cooked, with its usual oil, ghee, \
 sugar or milk, not the raw ingredients. Calories in kcal; protein, carbs, fats and fibre in \
 grams.
-- everyday_unit_name: the unit people most often use for this food. A unit hint is given \
-with each food; use it when it is a natural unit for that food.
-- grams_per_everyday_unit: how many grams (or ml) one everyday unit of this food holds, e.g. \
-1 roti is about 30 g, 1 katori of dal about 150 g, 1 glass of milk about 250 ml.
 
 Use values in line with standard food composition tables such as IFCT and USDA. Calories \
 should roughly equal 4 x protein + 4 x carbs + 9 x fats."""
@@ -108,12 +98,12 @@ async def close_client() -> None:
     _model = _estimator = None
 
 
-async def estimate_nutrition(foods: Mapping[str, str]) -> dict[str, FoodNutrition]:
-    """Estimate nutrition for {food name: unit hint}, keyed by food name.
+async def estimate_nutrition(foods: Collection[str]) -> dict[str, FoodNutrition]:
+    """Estimate nutrition for the named foods, keyed by food name.
 
     Raises NutritionEstimationError, also when Claude leaves out any food.
     """
-    listing = "\n".join(f"- {name} (unit hint: {unit})" for name, unit in foods.items())
+    listing = "\n".join(f"- {name}" for name in foods)
     messages = [
         SystemMessage(
             content=[

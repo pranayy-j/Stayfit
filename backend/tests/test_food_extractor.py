@@ -33,10 +33,9 @@ def test_returns_parsed_items(monkeypatch: pytest.MonkeyPatch) -> None:
                 {
                     "name": "kheer",
                     "canonical_name": "kheer",
-                    "everyday_quantity": 1,
-                    "everyday_unit": "katori",
-                    "metric_quantity": 150,
-                    "metric_unit": "g",
+                    "quantity": 1,
+                    "unit": "badi katori",
+                    "metric_unit": None,
                     "quantity_is_default": False,
                     "time": {"kind": "meal", "meal": "lunch", "days_ago": 0},
                     "food_recognized": True,
@@ -67,8 +66,8 @@ def test_missing_api_key_is_extraction_error(monkeypatch: pytest.MonkeyPatch) ->
         asyncio.run(food_extractor.extract_food_items("dal"))
 
 
-def test_request_shape_for_haiku_5_5(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Haiku 5.5: no sampling params, no server-side fallback (a fallback list is a 400)."""
+def test_request_shape_for_sonnet_5_5(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sonnet 5.5 rejects forced tool_choice and non-default sampling; check what we'd send."""
     monkeypatch.setattr(food_extractor.settings, "anthropic_api_key", "sk-test")
     food_extractor._get_extractor()
     model = food_extractor._model
@@ -76,9 +75,9 @@ def test_request_shape_for_haiku_5_5(monkeypatch: pytest.MonkeyPatch) -> None:
         [("human", "hi")],
         output_config={"format": {"type": "json_schema", "schema": {}}},
     )
-    assert payload["model"] == "claude-haiku-5-5"
+    assert payload["model"] == "claude-sonnet-5-5"
     assert payload["output_config"]["effort"] == "medium"
-    assert "fallbacks" not in payload
-    assert not any(b.startswith("server-side-fallback") for b in payload.get("betas") or [])
+    assert payload["fallbacks"] == "default"
+    assert "server-side-fallback-2026-07-01" in payload["betas"]
     assert "tool_choice" not in payload
     assert "temperature" not in payload
