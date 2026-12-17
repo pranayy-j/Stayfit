@@ -95,11 +95,11 @@ def test_new_user_is_not_premium() -> None:
     assert client.get("/auth/me", headers=headers(user_id)).json()["is_premium"] is False
 
 
-def test_usage_starts_at_zero_of_eight() -> None:
+def test_usage_starts_at_zero() -> None:
     body = usage(make_user())
     assert body["is_premium"] is False
     assert body["used"] == 0
-    assert body["limit"] == DAILY_UPDATE_LIMIT == 8
+    assert body["limit"] == DAILY_UPDATE_LIMIT == 6
     today = local_day(TIMEZONE, datetime.now(UTC))
     assert datetime.fromisoformat(body["resets_at"]) == today.end
 
