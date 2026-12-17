@@ -8,14 +8,30 @@ from sqlalchemy import func, select
 
 from app.db import SessionLocal
 from app.main import app
-from app.models import CalorieChartItem, EatingTrackerEntry, User, VoiceUpdate
+from app.models import (
+    CalorieChartItem,
+    EatingTrackerEntry,
+    EverydayUnit,
+    EverydayUnitAlias,
+    FoodUnitPortion,
+    User,
+    VoiceUpdate,
+)
 from app.schemas.voice_update import MAX_TRANSCRIPT_CHARS, NOT_EATING_UPDATE_DETAIL
-from app.services import eating_classifier, food_extractor, nutrition_estimator
+from app.services import (
+    eating_classifier,
+    food_extractor,
+    nutrition_estimator,
+    portion_estimator,
+    unit_matcher,
+)
 from app.services.eating_classifier import ClassificationError
 from app.services.food_extractor import ExtractedFoodItem, ExtractionError
 from app.services.meal_time import Meal, TimeReference
 from app.services.nutrition_estimator import FoodNutrition, NutritionEstimationError
+from app.services.portions import UnitInfo
 from app.services.token_service import create_access_token
+from app.services.unit_matcher import UnitMatchError
 from app.workflows.voice_update_graph import extract_food_items, voice_update_graph
 
 client = TestClient(app)
@@ -39,13 +55,26 @@ def dal(name: str = "dal", **flags: bool) -> ExtractedFoodItem:
     return ExtractedFoodItem(
         name=name,
         canonical_name=name,
-        everyday_quantity=1,
-        everyday_unit="katori",
-        metric_quantity=150,
-        metric_unit="g",
+        quantity=1,
+        unit="katori",
+        metric_unit=None,
         quantity_is_default=True,
         time=TimeReference(kind="meal", meal=Meal.lunch, days_ago=0),
         **{"food_recognized": True, "quantity_understood": True, "time_understood": True, **flags},
+    )
+
+
+def said(
+    item: ExtractedFoodItem, quantity: float, unit: str, metric_unit: str | None = None
+) -> ExtractedFoodItem:
+    """The item with an amount the user said."""
+    return item.model_copy(
+        update={
+            "quantity": quantity,
+            "unit": unit,
+            "metric_unit": metric_unit,
+            "quantity_is_default": False,
+        }
     )
 
 
@@ -61,12 +90,10 @@ def claude_items(monkeypatch: pytest.MonkeyPatch) -> list[ExtractedFoodItem]:
     return items
 
 
-def nutrition(name: str, kcal: float = 100.0) -> FoodNutrition:
+def nutrition(name: str, kcal: float = 100.0, metric_unit: str = "g") -> FoodNutrition:
     return FoodNutrition(
         food_item=name,
-        metric_unit="g",
-        everyday_unit_name="katori",
-        grams_per_everyday_unit=150,
+        metric_unit=metric_unit,
         calories_per_100=kcal,
         protein_g_per_100=5,
         carbs_g_per_100=10,
@@ -75,16 +102,48 @@ def nutrition(name: str, kcal: float = 100.0) -> FoodNutrition:
     )
 
 
-@pytest.fixture(autouse=True)
-def estimator_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
-    """Stub the nutrition estimate; returns the {name: unit hint} maps it was asked for."""
-    calls: list[dict[str, str]] = []
+# Foods the nutrition stub measures in ml; everything else is in g.
+LIQUIDS = {"lassi", "chai", "milk"}
 
-    async def fake(foods: dict[str, str]) -> dict[str, FoodNutrition]:
-        calls.append(dict(foods))
-        return {name: nutrition(name) for name in foods}
+
+@pytest.fixture(autouse=True)
+def estimator_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Stub the nutrition estimate; returns the food names it was asked for, per call."""
+    calls: list[list[str]] = []
+
+    async def fake(foods: list[str]) -> dict[str, FoodNutrition]:
+        calls.append(list(foods))
+        return {n: nutrition(n, metric_unit="ml" if n in LIQUIDS else "g") for n in foods}
 
     monkeypatch.setattr(nutrition_estimator, "estimate_nutrition", fake)
+    return calls
+
+
+@pytest.fixture(autouse=True)
+def matcher(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Stub the unit matcher. Put {alias: UnitInfo} in ["answers"]; ["calls"] records requests."""
+    holder: dict = {"answers": {}, "calls": []}
+
+    async def fake(aliases: list[str], catalog: list[UnitInfo]) -> dict[str, UnitInfo]:
+        holder["calls"].append(list(aliases))
+        if any(a not in holder["answers"] for a in aliases):
+            raise UnitMatchError("no stubbed answer")
+        return {a: holder["answers"][a] for a in aliases}
+
+    monkeypatch.setattr(unit_matcher, "match_units", fake)
+    return holder
+
+
+@pytest.fixture(autouse=True)
+def portion_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[tuple]]:
+    """Stub the portion estimate at 30 per unit; returns the questions it was asked, per call."""
+    calls: list[list[tuple]] = []
+
+    async def fake(questions: list[tuple]) -> dict[tuple[str, str], float]:
+        calls.append(list(questions))
+        return {(food, unit): 30.0 for food, _, unit in questions}
+
+    monkeypatch.setattr(portion_estimator, "estimate_portions", fake)
     return calls
 
 
@@ -162,7 +221,7 @@ def test_unclear_quantity_is_one_default_serving(jev_probability: dict, claude_i
 
     [row] = tracker_rows()
     assert row.quantity_is_default is True
-    assert (row.everyday_quantity, row.everyday_unit) == (1, "katori")
+    assert (row.quantity, row.unit) == (1, "katori")
 
 
 def test_voice_update_defaults_are_accepted(jev_probability: dict, claude_items: list) -> None:
@@ -304,6 +363,30 @@ def logging_status(voice_update_id: str) -> str | None:
         return db.get(VoiceUpdate, uuid.UUID(voice_update_id)).food_logging_status
 
 
+def unit_id(name: str) -> uuid.UUID:
+    with SessionLocal() as db:
+        return db.scalar(select(EverydayUnit.id).where(EverydayUnit.name == name))
+
+
+def alias_unit(alias: str) -> str | None:
+    with SessionLocal() as db:
+        return db.scalar(
+            select(EverydayUnit.name)
+            .join(EverydayUnitAlias, EverydayUnitAlias.unit_id == EverydayUnit.id)
+            .where(EverydayUnitAlias.alias == alias)
+        )
+
+
+def portion_rows() -> dict[tuple[str, str], float]:
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(CalorieChartItem.food_item, EverydayUnit.name, FoodUnitPortion.amount_per_unit)
+            .join(CalorieChartItem, CalorieChartItem.id == FoodUnitPortion.food_item_id)
+            .join(EverydayUnit, EverydayUnit.id == FoodUnitPortion.unit_id)
+        )
+        return {(food, unit): amount for food, unit, amount in rows}
+
+
 def is_forgotten(voice_update_id: str) -> bool:
     config = {"configurable": {"thread_id": voice_update_id}}
     return asyncio.run(voice_update_graph.aget_state(config)).values == {}
@@ -312,10 +395,9 @@ def is_forgotten(voice_update_id: str) -> bool:
 def test_new_food_is_estimated_and_logged(jev_probability: dict, estimator_calls: list) -> None:
     body = post_eating()
 
-    assert estimator_calls == [{"dal": "katori"}]
+    assert estimator_calls == [["dal"]]
     dal_chart = chart_rows()["dal"]
     assert dal_chart.metric_unit_name == "g"
-    assert dal_chart.grams_per_everyday_unit == 150
     [row] = tracker_rows()
     with SessionLocal() as db:
         user = db.scalar(select(User))
@@ -323,21 +405,23 @@ def test_new_food_is_estimated_and_logged(jev_probability: dict, estimator_calls
     assert row.voice_update_id == uuid.UUID(body["id"])
     assert row.food_item_id == dal_chart.id
     assert row.food_name_as_said == "dal"
-    assert (row.everyday_quantity, row.everyday_unit) == (1, "katori")
-    assert (row.metric_quantity, row.metric_unit) == (150, "g")
+    assert (row.quantity, row.unit) == (1, "katori")
+    # A katori holds 120 g of a solid.
+    assert row.unit_id == unit_id("katori")
+    assert (row.metric_quantity, row.metric_unit) == (120, "g")
     assert row.quantity_is_default is True
     # "aaj lunch" said at 20:00 IST → 13:30 local, stored as is, with the +05:30 offset.
     assert row.date_eaten.isoformat() == "2026-10-20"
     assert row.time_eaten.isoformat() == "13:30:00"
     assert row.utc_offset_minutes == 330
     assert row.meal_type == "lunch"
-    # 150 g at 100 kcal / 5 g protein / 10 g carbs / 2 g fat / 1 g fibre per 100 g.
+    # 120 g at 100 kcal / 5 g protein / 10 g carbs / 2 g fat / 1 g fibre per 100 g.
     assert (row.calories, row.protein_g, row.carbs_g, row.fats_g, row.fibre_g) == (
-        150,
-        7.5,
-        15,
-        3,
-        1.5,
+        120,
+        6,
+        12,
+        2.4,
+        1.2,
     )
     assert logging_status(body["id"]) == "done"
     assert is_forgotten(body["id"])
@@ -356,7 +440,7 @@ def test_known_food_skips_the_estimate(jev_probability: dict, estimator_calls: l
 
     assert estimator_calls == []
     [row] = tracker_rows()
-    assert row.calories == 180
+    assert row.calories == 144
     assert logging_status(body["id"]) == "done"
 
 
@@ -374,7 +458,7 @@ def test_only_unknown_foods_are_estimated(
     claude_items[:] = [dal(), dal("roti")]
     post_eating()
 
-    assert estimator_calls == [{"roti": "katori"}]
+    assert estimator_calls == [["roti"]]
     assert {r.food_name_as_said for r in tracker_rows()} == {"dal", "roti"}
 
 
@@ -388,20 +472,17 @@ def test_canonical_name_is_the_chart_key(
     ]
     post_eating()
 
-    assert estimator_calls == [{"roti": "katori"}]
+    assert estimator_calls == [["roti"]]
     assert list(chart_rows()) == ["roti"]
     assert [r.food_name_as_said for r in tracker_rows()] == ["rotia", "roti"]
 
 
 def test_litres_are_stored_as_ml(jev_probability: dict, claude_items: list) -> None:
-    claude_items[:] = [
-        dal("lassi").model_copy(
-            update={"everyday_unit": "glass", "metric_quantity": 0.25, "metric_unit": "l"}
-        )
-    ]
+    claude_items[:] = [said(dal("lassi"), 0.25, "l", metric_unit="l")]
     post_eating()
 
     [row] = tracker_rows()
+    assert (row.quantity, row.unit, row.unit_id) == (0.25, "l", None)
     assert (row.metric_quantity, row.metric_unit) == (250, "ml")
 
 
@@ -463,8 +544,168 @@ def test_another_name_for_a_chart_food_is_a_new_food(
     claude_items[:] = [dal("kela")]
     body = post_eating()
 
-    assert estimator_calls == [{"kela": "katori"}]
+    assert estimator_calls == [["kela"]]
     assert set(chart_rows()) == {"banana", "kela"}
     [row] = tracker_rows()
     assert row.food_item_id == chart_rows()["kela"].id
     assert logging_status(body["id"]) == "done"
+
+
+# --- Amounts: as said, from the unit tables ----------------------------------------------
+
+
+def test_grams_said_are_used_as_said(
+    jev_probability: dict, claude_items: list, matcher: dict, portion_calls: list
+) -> None:
+    # "168 gram dal": no conversion, shown back as 168 g.
+    claude_items[:] = [said(dal(), 168, "g", metric_unit="g")]
+    post_eating()
+
+    [row] = tracker_rows()
+    assert (row.quantity, row.unit, row.unit_id) == (168, "g", None)
+    assert (row.metric_quantity, row.metric_unit) == (168, "g")
+    assert row.quantity_is_default is False
+    assert row.calories == 168
+    assert matcher["calls"] == [] and portion_calls == []
+
+
+def test_kilos_and_pounds_become_grams(jev_probability: dict, claude_items: list) -> None:
+    claude_items[:] = [
+        said(dal(), 0.5, "kilo", metric_unit="kg"),
+        said(dal("rice"), 1, "pound", metric_unit="lb"),
+    ]
+    post_eating()
+
+    assert [(r.quantity, r.unit, r.metric_quantity) for r in tracker_rows()] == [
+        (0.5, "kilo", 500),
+        (1, "pound", 453.59),
+    ]
+
+
+def test_grams_said_without_a_metric_code_are_still_grams(
+    jev_probability: dict, claude_items: list, matcher: dict
+) -> None:
+    claude_items[:] = [said(dal(), 200, "Grams")]
+    post_eating()
+
+    [row] = tracker_rows()
+    assert (row.quantity, row.unit, row.unit_id, row.metric_quantity) == (200, "Grams", None, 200)
+    assert matcher["calls"] == []
+
+
+def test_size_words_pick_the_utensil_size_from_aliases(
+    jev_probability: dict, claude_items: list, matcher: dict
+) -> None:
+    # badi katori, big bowl and bada bowl are all large katori: 200 g of a solid each.
+    claude_items[:] = [
+        said(dal(), 1, "badi katori"),
+        said(dal(), 1, "Big  Bowl"),
+        said(dal(), 2, "bada bowl"),
+        said(dal(), 1, "chhoti katori"),
+    ]
+    post_eating()
+
+    rows = tracker_rows()
+    assert [(r.quantity, r.unit) for r in rows] == [
+        (1, "badi katori"),
+        (1, "Big Bowl"),
+        (2, "bada bowl"),
+        (1, "chhoti katori"),
+    ]
+    assert [r.metric_quantity for r in rows] == [200, 200, 400, 80]
+    assert [r.unit_id for r in rows] == [unit_id("large katori")] * 3 + [unit_id("small katori")]
+    assert matcher["calls"] == []
+
+
+def test_a_utensil_holds_ml_of_a_liquid_and_grams_of_a_solid(
+    jev_probability: dict, claude_items: list
+) -> None:
+    # A small katori holds 100 ml of a liquid but 80 g of a solid.
+    claude_items[:] = [said(dal("milk"), 1, "small katori"), said(dal(), 1, "small katori")]
+    post_eating()
+
+    assert [(r.metric_quantity, r.metric_unit) for r in tracker_rows()] == [(100, "ml"), (80, "g")]
+
+
+def test_count_portion_is_estimated_once_then_kept(
+    jev_probability: dict, claude_items: list, portion_calls: list
+) -> None:
+    # "do roti": 30 g a piece, estimated the first time only.
+    claude_items[:] = [said(dal("roti"), 2, "piece")]
+    post_eating()
+    headers = {"Authorization": f"Bearer {create_access_token(tracker_rows()[0].user_id)}"}
+    post_eating(headers=headers)
+
+    assert portion_calls == [[("roti", "g", "piece")]]
+    assert portion_rows() == {("roti", "piece"): 30}
+    assert [(r.quantity, r.unit, r.metric_quantity) for r in tracker_rows()] == [
+        (2, "piece", 60),
+        (2, "piece", 60),
+    ]
+
+
+def test_plate_is_estimated_every_time_and_not_kept(
+    jev_probability: dict, claude_items: list, portion_calls: list
+) -> None:
+    claude_items[:] = [said(dal("poha"), 1, "plate")]
+    post_eating()
+    headers = {"Authorization": f"Bearer {create_access_token(tracker_rows()[0].user_id)}"}
+    post_eating(headers=headers)
+
+    assert portion_calls == [[("poha", "g", "plate")], [("poha", "g", "plate")]]
+    assert portion_rows() == {}
+    assert [r.unit_id for r in tracker_rows()] == [unit_id("plate")] * 2
+
+
+def test_new_phrase_is_matched_once_then_found(
+    jev_probability: dict, claude_items: list, matcher: dict
+) -> None:
+    large = UnitInfo("large katori", "utensil", 250, 200)
+    matcher["answers"] = {"bada katora": large}
+    claude_items[:] = [said(dal(), 1, "bada katora")]
+    post_eating()
+    headers = {"Authorization": f"Bearer {create_access_token(tracker_rows()[0].user_id)}"}
+    post_eating(headers=headers)
+
+    assert matcher["calls"] == [["bada katora"]]
+    assert alias_unit("bada katora") == "large katori"
+    assert [r.metric_quantity for r in tracker_rows()] == [200, 200]
+
+
+def test_new_unit_from_claude_is_stored_with_its_alias(
+    jev_probability: dict, claude_items: list, matcher: dict
+) -> None:
+    matcher["answers"] = {"karchi": UnitInfo("ladle", "utensil", 60, 50)}
+    claude_items[:] = [said(dal(), 2, "karchi")]
+    post_eating()
+
+    with SessionLocal() as db:
+        ladle = db.scalar(select(EverydayUnit).where(EverydayUnit.name == "ladle"))
+    assert (ladle.kind, ladle.ml_per_unit, ladle.grams_per_unit) == ("utensil", 60, 50)
+    assert alias_unit("karchi") == "ladle"
+    [row] = tracker_rows()
+    assert (row.unit, row.unit_id, row.metric_quantity) == ("karchi", ladle.id, 100)
+
+
+def test_new_count_unit_from_claude_gets_a_portion(
+    jev_probability: dict, claude_items: list, matcher: dict, portion_calls: list
+) -> None:
+    matcher["answers"] = {"mutthi": UnitInfo("handful", "count")}
+    claude_items[:] = [said(dal("peanut"), 1, "mutthi")]
+    post_eating()
+
+    assert portion_calls == [[("peanut", "g", "handful")]]
+    assert portion_rows() == {("peanut", "handful"): 30}
+    [row] = tracker_rows()
+    assert (row.unit, row.metric_quantity) == ("mutthi", 30)
+
+
+def test_unit_match_failure_marks_failed_and_stores_nothing(
+    jev_probability: dict, claude_items: list
+) -> None:
+    claude_items[:] = [said(dal(), 1, "dona")]  # no stubbed answer: the matcher fails
+    body = post_eating()
+
+    assert logging_status(body["id"]) == "failed"
+    assert tracker_rows() == []
+    assert alias_unit("dona") is None

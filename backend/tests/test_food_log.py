@@ -27,8 +27,6 @@ def log_food(
         if food is None:
             food = CalorieChartItem(
                 food_item="dal",
-                everyday_unit_name="katori",
-                grams_per_everyday_unit=150,
                 metric_unit_name="g",
                 calories_per_100=100,
                 protein_g_per_100=5,
@@ -54,8 +52,8 @@ def log_food(
                 food_item_id=food.id,
                 voice_update_id=update.id,
                 food_name_as_said=name,
-                everyday_quantity=2,
-                everyday_unit="piece",
+                quantity=2,
+                unit="piece",
                 metric_quantity=60,
                 metric_unit="g",
                 quantity_is_default=False,
@@ -87,7 +85,7 @@ def test_day_lists_one_entry_per_food_earliest_first() -> None:
     assert [f["food"] for f in body["foods"]] == ["poha", "roti"]
     roti = body["foods"][1]
     assert roti["eaten_at"] == "2026-12-03T13:30:00+05:30"
-    assert (roti["everyday_quantity"], roti["everyday_unit"]) == (2, "piece")
+    assert (roti["quantity"], roti["unit"]) == (2, "piece")
     assert roti["meal_type"] == "lunch"
     assert (roti["calories"], roti["protein_g"], roti["carbs_g"], roti["fats_g"]) == (
         180,

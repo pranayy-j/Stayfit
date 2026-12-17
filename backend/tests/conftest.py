@@ -1,5 +1,8 @@
+import importlib.util
 import os
+import uuid
 from pathlib import Path
+from types import ModuleType
 
 # Must be set before app.config is imported. Both URLs are pinned so tests (which truncate
 # tables) never touch the Neon database configured in .env.local.
@@ -35,16 +38,56 @@ def _create_database_if_missing() -> None:
     admin.dispose()
 
 
+def _load_unit_seeds() -> ModuleType:
+    """The migration that seeds the everyday units, whose lists the tests reseed from."""
+    [path] = (BACKEND_DIR / "alembic" / "versions").glob("*_everyday_units.py")
+    spec = importlib.util.spec_from_file_location("everyday_units_migration", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+UNIT_SEEDS = _load_unit_seeds()
+
+
+def _reset_tables() -> None:
+    """Empty every table, then put back the everyday units and aliases the migration seeds."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "TRUNCATE users, voice_updates, auth_sessions, eating_tracker, calorie_chart, "
+                "everyday_units, everyday_unit_aliases, food_unit_portions"
+            )
+        )
+        ids = {name: uuid.uuid4() for name in UNIT_SEEDS.UNITS}
+        conn.execute(
+            text(
+                "INSERT INTO everyday_units (id, name, kind, ml_per_unit, grams_per_unit) "
+                "VALUES (:id, :name, :kind, :ml, :g)"
+            ),
+            [
+                {"id": ids[name], "name": name, "kind": kind, "ml": ml, "g": g}
+                for name, (kind, ml, g) in UNIT_SEEDS.UNITS.items()
+            ],
+        )
+        conn.execute(
+            text("INSERT INTO everyday_unit_aliases (alias, unit_id) VALUES (:alias, :unit_id)"),
+            [
+                {"alias": alias, "unit_id": ids[name]}
+                for name, others in UNIT_SEEDS.ALIASES.items()
+                for alias in [name, *others]
+            ],
+        )
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _migrated_db() -> None:
     _create_database_if_missing()
     command.upgrade(Config(str(BACKEND_DIR / "alembic.ini")), "head")
+    _reset_tables()
 
 
 @pytest.fixture(autouse=True)
 def _clean_tables() -> None:
     yield
-    with engine.begin() as conn:
-        conn.execute(
-            text("TRUNCATE users, voice_updates, auth_sessions, eating_tracker, calorie_chart")
-        )
+    _reset_tables()

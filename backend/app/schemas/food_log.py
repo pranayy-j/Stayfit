@@ -9,8 +9,11 @@ from app.models import EatingTrackerEntry
 class FoodLogEntry(BaseModel):
     id: uuid.UUID
     food: str = Field(description="The food as the user said it.", examples=["poha"])
-    everyday_quantity: float = Field(examples=[1])
-    everyday_unit: str = Field(examples=["plate"])
+    quantity: float = Field(description="The amount as the user said it.", examples=[2])
+    unit: str = Field(
+        description="The unit as the user said it: an everyday unit, or g, ml and the like.",
+        examples=["badi katori"],
+    )
     eaten_at: datetime = Field(
         description="When it was eaten, in the UTC offset where it was eaten.",
         examples=["2026-12-03T08:15:00+05:30"],
@@ -28,8 +31,8 @@ class FoodLogEntry(BaseModel):
         return cls(
             id=entry.id,
             food=entry.food_name_as_said,
-            everyday_quantity=entry.everyday_quantity,
-            everyday_unit=entry.everyday_unit,
+            quantity=entry.quantity,
+            unit=entry.unit,
             eaten_at=datetime.combine(entry.date_eaten, entry.time_eaten, tzinfo=offset),
             meal_type=entry.meal_type,
             calories=entry.calories,

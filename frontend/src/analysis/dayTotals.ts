@@ -40,6 +40,6 @@ export function dayTotals(foods: FoodLogEntry[]): DayTotals {
 /** 1680 → "1,680". */
 export const formatKcal = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
-/** "2 roti", "0.5 plate". */
+/** As the user said it: "2 badi katori", "168 g", "0.5 plate". */
 export const formatQuantity = (food: FoodLogEntry) =>
-  `${Number(food.everyday_quantity.toFixed(2))} ${food.everyday_unit}`;
+  `${Number(food.quantity.toFixed(2))} ${food.unit}`;

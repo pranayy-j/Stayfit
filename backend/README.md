@@ -66,15 +66,33 @@ which also guards against cross-site request forgery. Web origins must be listed
 1. **Classify** (JEV via `langchain-typesafe`): is this about eating? If not, the run stops,
    nothing is stored, and the API responds `422` with `{"detail": "Not an eating update"}`; the app
    shows a message asking the user to mention what they ate or drank.
-2. **Extract** (Claude): each food's name, quantity and time. Every eating update is accepted:
+2. **Extract** (Claude Sonnet): each food's name, its amount exactly as said ("2 badi katori",
+   "168 g") and its time. Claude doesn't guess grams. Every eating update is accepted:
    an unclear time is taken as the time of recording, an unclear quantity as one serving, and a
    word that isn't a food is dropped. If no food is left, the update is stored with nothing to log.
 3. **Save and respond.** The voice update is committed with `food_logging_status = pending`, and
    the API responds `200` with `eating_status: "accepted"`.
 4. **Log in the background.** The paused run resumes: look the foods up in `calorie_chart` by
    exact name, have Claude estimate nutrition for any that aren't there (they're added to the
-   chart), then write one `eating_tracker` row per food. `food_logging_status` ends as `done` or
-   `failed`.
+   chart), work out each amount in grams or ml (below), then write one `eating_tracker` row per
+   food. `food_logging_status` ends as `done` or `failed`.
+
+### Amounts
+
+The amount is stored and shown exactly as the user said it. Said in grams, ml, kg, litres,
+ounces or pounds, it is used as is (converted to g or ml), with no everyday unit. Said in an
+everyday unit, it comes from tables, so the same words always give the same amount:
+
+- `everyday_unit_aliases` maps a phrase to a standard unit in `everyday_units`: "badi katori",
+  "big bowl" and "bada bowl" are all `large katori`. A phrase nobody has said before is matched
+  by Claude, to an existing unit or a new one, and the alias is kept.
+- A **utensil** (katori, spoon, glass, cup) holds a fixed amount: its `ml_per_unit` for a liquid,
+  its `grams_per_unit` for a solid. Whether a food is a liquid comes from its chart unit.
+- A **count** unit (piece, slice, scoop) holds an amount that depends on the food. It is kept in
+  `food_unit_portions`; Claude estimates a missing one once.
+- A **plate** varies too much to keep: Claude estimates it every time.
+
+The seeded units and aliases are in the `everyday_units` migration.
 
 The paused run is held in memory, so a restart between steps 3 and 4 leaves that update `pending`.
 

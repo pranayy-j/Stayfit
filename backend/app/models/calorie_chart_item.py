@@ -19,9 +19,7 @@ class CalorieChartItem(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     # Lowercase, singular name from Claude; the lookup key.
     food_item: Mapped[str] = mapped_column(String(128), unique=True)
-    everyday_unit_name: Mapped[str] = mapped_column(String(32))
-    # Grams (or ml) in one everyday unit, e.g. 1 roti = 30 g.
-    grams_per_everyday_unit: Mapped[float] = mapped_column(Numeric(8, 2, asdecimal=False))
+    # g for solids, ml for liquids: also picks a utensil's grams or ml (everyday_units).
     metric_unit_name: Mapped[str] = mapped_column(String(2))
     calories_per_100: Mapped[float] = mapped_column(Numeric(7, 2, asdecimal=False))
     protein_g_per_100: Mapped[float] = mapped_column(Numeric(7, 2, asdecimal=False))

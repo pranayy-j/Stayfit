@@ -186,8 +186,9 @@ export type FoodLogEntry = {
   id: string;
   /** As the user said it. */
   food: string;
-  everyday_quantity: number;
-  everyday_unit: string;
+  /** The amount exactly as the user said it: 2 "badi katori", 168 "g". */
+  quantity: number;
+  unit: string;
   /** Local time where it was eaten, with that place's UTC offset. */
   eaten_at: string;
   meal_type: string;
