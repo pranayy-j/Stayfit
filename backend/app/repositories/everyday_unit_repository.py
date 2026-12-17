@@ -29,6 +29,19 @@ class EverydayUnitRepository:
         """Every standard unit, by name."""
         return list(await self.db.scalars(select(EverydayUnit).order_by(EverydayUnit.name)))
 
+    async def get_aliases_by_unit(self) -> dict[str, list[str]]:
+        """Every alias, by the standard unit's name; a unit's own name is left out."""
+        result = await self.db.execute(
+            select(EverydayUnit.name, EverydayUnitAlias.alias)
+            .join(EverydayUnit, EverydayUnit.id == EverydayUnitAlias.unit_id)
+            .order_by(EverydayUnit.name, EverydayUnitAlias.alias)
+        )
+        aliases: dict[str, list[str]] = {}
+        for name, alias in result:
+            if alias != name:
+                aliases.setdefault(name, []).append(alias)
+        return aliases
+
     async def add_missing_units(self, rows: Sequence[Mapping[str, object]]) -> None:
         """Insert units, skipping any name another request inserted first."""
         if rows:

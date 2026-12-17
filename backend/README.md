@@ -73,9 +73,32 @@ which also guards against cross-site request forgery. Web origins must be listed
 3. **Save and respond.** The voice update is committed with `food_logging_status = pending`, and
    the API responds `200` with `eating_status: "accepted"`.
 4. **Log in the background.** The paused run resumes: look the foods up in `calorie_chart` by
-   exact name, have Claude estimate nutrition for any that aren't there (they're added to the
-   chart), work out each amount in grams or ml (below), then write one `eating_tracker` row per
-   food. `food_logging_status` ends as `done` or `failed`.
+   exact name, find any that aren't there by meaning or have Claude estimate them (below), work
+   out each amount in grams or ml (below), then write one `eating_tracker` row per food.
+   `food_logging_status` ends as `done` or `failed`.
+
+### Foods by meaning
+
+The same food must always log the same nutrition, whatever it is called. A name not in
+`calorie_chart` (say "fulka") is embedded with Voyage (`voyage-4`), and the 5 chart foods with
+the closest names are taken from `food_names` (pgvector, cosine). Claude Haiku decides whether
+one is exactly the same food, differing only in language, spelling, singular or plural, or a
+synonym. If so, the name is added to the chart as a copy of that food (`copied_from_id`): same
+nutrition, and its portions copied once. If not, Claude Sonnet estimates the food, with its other
+names in English and Hindi, singular and plural. Those names, and every copied name, are stored
+in `food_names` with their embeddings. Either way the next mention is found by exact name, with
+no Voyage or Claude call.
+
+The chart is seeded with about 620 foods commonly eaten in India (`scripts/common_foods.py`):
+`uv run python -m scripts.seed_calorie_chart`. It asks Claude for 20 foods at a time, the same
+way a new food is estimated, commits each batch, and skips foods already in the chart, so a run
+that stops can be run again. An estimate whose numbers can't be right (over 100 g of nutrients
+per 100, or calories far from 4 x protein + 4 x carbs + 9 x fats + 7 x alcohol) is asked for
+once more, and fails if it is still wrong.
+
+Voyage is called with its SDK, not `langchain-voyageai`: the wrapper blocks the event loop on a
+synchronous tokenizer and has no retries or timeout. Set `VOYAGE_API_KEY`; without a payment
+method Voyage allows only 3 requests a minute.
 
 ### Amounts
 

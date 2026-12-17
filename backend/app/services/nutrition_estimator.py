@@ -16,7 +16,8 @@ logger = logging.getLogger(__name__)
 
 MODEL = "claude-sonnet-5-5"
 EFFORT = "medium"
-TIMEOUT_SECONDS = 60.0
+# Seeding asks for 20 foods at once, each with its other names: a long reply.
+TIMEOUT_SECONDS = 180.0
 MAX_TOKENS = 16_000
 
 
@@ -24,6 +25,12 @@ class FoodNutrition(BaseModel):
     """Typical nutrition of one food, per 100 g or 100 ml as eaten."""
 
     food_item: str = Field(description="The food name exactly as given.")
+    other_names: list[str] = Field(
+        description=(
+            "Other names for exactly this food, lowercase: in English and in Hindi (Latin "
+            "script, with common spellings), each in singular and plural."
+        )
+    )
     metric_unit: Literal["g", "ml"] = Field(
         description="ml for drinks and other foods measured by volume, g for everything else."
     )
@@ -32,6 +39,47 @@ class FoodNutrition(BaseModel):
     carbs_g_per_100: float = Field(ge=0, description="Carbohydrates in grams per 100 g or 100 ml.")
     fats_g_per_100: float = Field(ge=0, description="Fat in grams per 100 g or 100 ml.")
     fibre_g_per_100: float = Field(ge=0, description="Dietary fibre in grams per 100 g or 100 ml.")
+    alcohol_g_per_100: float = Field(
+        ge=0, description="Alcohol in grams per 100 g or 100 ml; 0 for food without alcohol."
+    )
+
+    def chart_values(self) -> dict[str, object]:
+        """The calorie_chart columns. Alcohol only checks the calories and isn't stored."""
+        return {
+            **self.model_dump(exclude={"metric_unit", "other_names", "alcohol_g_per_100"}),
+            "metric_unit_name": self.metric_unit,
+        }
+
+
+# Calories may differ from 4 x protein + 4 x carbs + 9 x fats + 7 x alcohol by this much:
+# tables count fibre and round differently, but a dropped decimal point is far outside it.
+CALORIE_TOLERANCE = 0.2
+CALORIE_TOLERANCE_KCAL = 25.0
+
+
+def implausibility(food: "FoodNutrition") -> str | None:
+    """Why a food's numbers can't be right (a dropped decimal point, say), or None."""
+    grams = (
+        food.protein_g_per_100,
+        food.carbs_g_per_100,
+        food.fats_g_per_100,
+        food.fibre_g_per_100,
+        food.alcohol_g_per_100,
+    )
+    if max(grams) > 100 or sum(grams) - food.fibre_g_per_100 > 105:
+        return "more than 100 g of nutrients per 100"
+    if food.calories_per_100 > 900:
+        return "more than 900 kcal per 100"
+    from_parts = (
+        4 * food.protein_g_per_100
+        + 4 * food.carbs_g_per_100
+        + 9 * food.fats_g_per_100
+        + 7 * food.alcohol_g_per_100
+    )
+    allowed = max(CALORIE_TOLERANCE * food.calories_per_100, CALORIE_TOLERANCE_KCAL)
+    if abs(food.calories_per_100 - from_parts) > allowed:
+        return f"{food.calories_per_100:g} kcal, but the nutrients give {from_parts:.0f} kcal"
+    return None
 
 
 class NutritionEstimates(BaseModel):
@@ -49,14 +97,21 @@ brand).
 
 For each food
 - food_item: the name exactly as given, unchanged.
+- other_names: every other name for exactly this food, in lowercase, so it can be found \
+when someone calls it something else. Give its names in English and in Hindi written in Latin \
+script, with the common spellings of each (phulka, fulka), and the singular and plural of each \
+(roti, rotiyan; egg, eggs). For roti: rotis, rotiyan, chapati, chapatis, phulka, phulkas, fulka, \
+indian flatbread. Only names that mean this exact food with the same nutrition: never a \
+variety, a dish made from it, a different preparation or a different drink (for dal, not dal \
+makhani; for egg, not omelette; for chai, not tea).
 - metric_unit: ml for drinks and other foods measured by volume (milk, chai, coffee, juice, \
 soup); g for everything else, including dal, curries, rice and pasta.
 - Nutrition per 100 g or per 100 ml of the food as eaten: cooked, with its usual oil, ghee, \
-sugar or milk, not the raw ingredients. Calories in kcal; protein, carbs, fats and fibre in \
-grams.
+sugar or milk, not the raw ingredients. Calories in kcal; protein, carbs, fats, fibre and \
+alcohol in grams (alcohol 0 unless it is an alcoholic drink).
 
 Use values in line with standard food composition tables such as IFCT and USDA. Calories \
-should roughly equal 4 x protein + 4 x carbs + 9 x fats."""
+should roughly equal 4 x protein + 4 x carbs + 9 x fats + 7 x alcohol."""
 
 
 class NutritionEstimationError(Exception):
@@ -98,11 +153,8 @@ async def close_client() -> None:
     _model = _estimator = None
 
 
-async def estimate_nutrition(foods: Collection[str]) -> dict[str, FoodNutrition]:
-    """Estimate nutrition for the named foods, keyed by food name.
-
-    Raises NutritionEstimationError, also when Claude leaves out any food.
-    """
+async def _ask(foods: Collection[str]) -> dict[str, FoodNutrition]:
+    """One request to Claude for the named foods, keyed by food name."""
     listing = "\n".join(f"- {name}" for name in foods)
     messages = [
         SystemMessage(
@@ -132,5 +184,25 @@ async def estimate_nutrition(foods: Collection[str]) -> dict[str, FoodNutrition]
         raise NutritionEstimationError(
             f"Claude returned estimates for {len(by_name)} of {len(foods)} foods"
         )
+    return by_name
+
+
+async def estimate_nutrition(foods: Collection[str]) -> dict[str, FoodNutrition]:
+    """Estimate nutrition for the named foods, keyed by food name.
+
+    A food whose numbers can't be right (see implausibility) is asked for once more.
+    Raises NutritionEstimationError, also when Claude leaves out any food or a food's numbers
+    are still wrong after that.
+    """
+    by_name = await _ask(foods)
+    wrong = [name for name, food in by_name.items() if implausibility(food)]
+    if wrong:
+        logger.warning("Re-asking for %d of %d estimates that don't add up", len(wrong), len(foods))
+        by_name.update(await _ask(wrong))
+        still_wrong = [name for name in wrong if implausibility(by_name[name])]
+        if still_wrong:
+            raise NutritionEstimationError(
+                f"{len(still_wrong)} of {len(foods)} estimates still don't add up"
+            )
     logger.debug("Estimated nutrition for %d foods", len(by_name))
     return by_name

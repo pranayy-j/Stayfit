@@ -38,6 +38,17 @@ class Settings(BaseSettings):
     # Anthropic key for Claude (food extraction).
     anthropic_api_key: str | None = None
 
+    # Voyage AI key for food-name embeddings (finding a food already in the calorie chart).
+    voyage_api_key: str | None = None
+
+    # "development" traces LLM calls in full; anywhere else LangSmith gets no prompts or replies.
+    environment: str = "production"
+
+    # LangSmith tracing of LLM calls (app.tracing hands these to LangChain at startup).
+    langsmith_tracing: bool = False
+    langsmith_api_key: str | None = None
+    langsmith_project: str = "stayfit"
+
     # The only user allowed to call the admin endpoints (signed in as usual). Not a secret.
     admin_user_id: uuid.UUID | None = uuid.UUID("b21bc818-4f6c-4819-aa93-43b66b707db1")
 
