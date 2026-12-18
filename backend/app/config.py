@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     langsmith_api_key: str | None = None
     langsmith_project: str = "stayfit"
 
+    # Contact address shown on the public homepage and privacy policy (app/pages).
+    support_email: str | None = None
+
     # The only user allowed to call the admin endpoints (signed in as usual). Not a secret.
     admin_user_id: uuid.UUID | None = uuid.UUID("b21bc818-4f6c-4819-aa93-43b66b707db1")
 

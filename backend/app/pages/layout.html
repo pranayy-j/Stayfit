@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$title</title>
+  <style>
+    :root { --green: #3fae0f; --ink: #1d2a1a; --muted: #5d6b58; --line: #e3eadf; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; color: var(--ink); background: #fbfdf9;
+      font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    header { border-bottom: 1px solid var(--line); background: #fff; }
+    nav, main, footer { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+    nav { display: flex; align-items: center; justify-content: space-between; height: 60px; }
+    nav a { color: var(--ink); text-decoration: none; }
+    .brand { font-weight: 700; font-size: 20px; }
+    .brand span { color: var(--green); }
+    main { padding-top: 36px; padding-bottom: 48px; }
+    h1 { font-size: 34px; line-height: 1.2; margin: 0 0 12px; }
+    h2 { font-size: 21px; margin: 32px 0 8px; }
+    p, li { color: var(--ink); }
+    .lead { font-size: 20px; color: var(--muted); }
+    .muted { color: var(--muted); font-size: 15px; }
+    a { color: var(--green); }
+    ul { padding-left: 22px; }
+    table { border-collapse: collapse; width: 100%; font-size: 15px; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+    footer { border-top: 1px solid var(--line); padding-top: 16px; padding-bottom: 32px; }
+  </style>
+</head>
+<body>
+  <header>
+    <nav>
+      <a class="brand" href="/">Stay<span>Fit</span></a>
+      <a href="/privacy">Privacy</a>
+    </nav>
+  </header>
+  <main>
+$content
+  </main>
+  <footer class="muted">StayFit · <a href="/privacy">Privacy policy</a> · $contact_line</footer>
+</body>
+</html>

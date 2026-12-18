@@ -29,6 +29,9 @@ services:
         sync: false
       - key: VOYAGE_API_KEY
         sync: false
+      # Contact address shown on the homepage and privacy policy.
+      - key: SUPPORT_EMAIL
+        sync: false
       - key: LANGSMITH_TRACING
         value: "true"
       - key: LANGSMITH_API_KEY
