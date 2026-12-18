@@ -1,0 +1,12 @@
+.venv
+.env
+.env.*
+!.env.example
+.pytest_cache
+.ruff_cache
+__pycache__
+*.py[cod]
+tests
+evals
+scripts
+docker-compose.yml

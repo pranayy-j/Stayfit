@@ -150,6 +150,29 @@ uv run alembic revision --autogenerate -m "describe change"   # after editing ap
 uv run alembic upgrade head
 ```
 
+## Deploy
+
+The API runs on Render's free plan as a Docker web service, defined in the repo-root
+[`render.yaml`](../render.yaml) Blueprint and [`Dockerfile`](Dockerfile). It runs in Singapore, next to the
+Neon database.
+
+- **First time:** in Render, choose New > Blueprint, pick this repo, and fill in the secrets the
+  Blueprint asks for (`DATABASE_URL`, `GOOGLE_CLIENT_IDS`, the API keys). `JWT_SECRET` is generated.
+- **Later deploys:** every push to `main` deploys. A deploy restarts the server, so a voice update
+  waiting for confirmation at that moment is lost (the paused state lives in memory).
+- **One worker on purpose:** the paused state lives in that process's memory, so don't scale out
+  or add workers before moving it to a Postgres checkpointer.
+- **Migrations are not run on deploy.** Run `uv run alembic upgrade head` against the production
+  database yourself before merging code that needs the new schema.
+- **Sleep:** free services sleep after about 15 minutes without requests, and the next request
+  waits for a cold start. An uptime monitor calling `GET /health` every 10 minutes keeps it awake;
+  the free plan's 750 hours a month cover one service running all month.
+- **Check a build locally:**
+  ```bash
+  docker build -t stayfit-api .
+  docker run --rm -p 8000:8000 -e DATABASE_URL=... -e JWT_SECRET=... stayfit-api
+  ```
+
 ## Test & lint
 
 Tests run against a local Postgres (`docker compose up -d`), never Neon: `tests/conftest.py`
