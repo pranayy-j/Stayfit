@@ -8,7 +8,11 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.stayfit.app"
+      "bundleIdentifier": "com.pranayjain.stayfit",
+      "appleTeamId": "5PNP7VBL9X",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
