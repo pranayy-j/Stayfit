@@ -34,6 +34,7 @@ Requests flow `controllers → services → repositories`; each layer only calls
 | Route | What it does |
 | --- | --- |
 | `GET /health` | Health check |
+| `GET /`, `GET /privacy` | Public homepage and privacy policy (HTML, from `app/pages/`; contact from `SUPPORT_EMAIL`) |
 | `POST /auth/google` | Exchange a Google ID token for our tokens; creates the user on first login |
 | `POST /auth/refresh` | Get a new access token (and a new refresh token) |
 | `POST /auth/logout` | Revoke the session |
