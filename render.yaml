@@ -1,0 +1,37 @@
+# Render Blueprint for the StayFit API. Secrets marked `sync: false` are entered in the Render
+# dashboard when the Blueprint is first applied; they never live in this file.
+services:
+  - type: web
+    name: stayfit-api
+    runtime: docker
+    plan: free
+    # Same region as the Neon database (aws ap-southeast-1).
+    region: singapore
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      # Hides prompts and replies from LangSmith traces (see app/tracing.py).
+      - key: ENVIRONMENT
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      # Neon pooled connection string for the production branch.
+      - key: DATABASE_URL
+        sync: false
+      # JSON list of the Google OAuth client IDs (web, iOS), as in backend/.env.
+      - key: GOOGLE_CLIENT_IDS
+        sync: false
+      - key: TYPESAFE_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: VOYAGE_API_KEY
+        sync: false
+      - key: LANGSMITH_TRACING
+        value: "true"
+      - key: LANGSMITH_API_KEY
+        sync: false
+      - key: LANGSMITH_PROJECT
+        value: stayfit

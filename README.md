@@ -34,7 +34,8 @@ quantities and meal time, and logs calories and macros for you.
 | [`backend/`](backend/README.md) | Python 3.12, FastAPI, SQLAlchemy 2, Alembic, LangGraph, uv. Postgres on Neon |
 
 The two are independent projects with their own dependencies. The app calls the API over HTTP at
-`EXPO_PUBLIC_API_URL`. Both run locally for now. Neither is deployed yet.
+`EXPO_PUBLIC_API_URL`. The API is deployed on Render (see
+[backend/README.md](backend/README.md#deploy)); the app runs locally or through TestFlight.
 
 ```
 App ──Google ID token──▶ POST /auth/google ──▶ access + refresh tokens
