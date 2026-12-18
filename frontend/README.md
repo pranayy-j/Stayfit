@@ -10,6 +10,10 @@ cp .env.example .env   # set EXPO_PUBLIC_API_URL and the Google client IDs
 npx expo run:ios       # or: npx expo run:android
 ```
 
+Release builds (TestFlight, App Store) call the deployed API: `.env.production` sets
+`EXPO_PUBLIC_API_URL` to the Render address and overrides `.env`. Development builds keep using
+`.env`.
+
 Google Sign-In uses native code, so the app **does not run in Expo Go** — use a local development
 build (`npx expo run:ios|android`). After the first build,
 `npm start` is enough for JS changes. Rebuild after changing `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID`
